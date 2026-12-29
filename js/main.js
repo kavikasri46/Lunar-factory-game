@@ -24,6 +24,9 @@
         INVENTORY_ORDER,
         createInventory,
         createCommandDepot,
+        ROBOT_STATES,
+        ROBOT_ROLES,
+        Robot,
     } = window;
 
     if (!GAME_STATES || typeof createStateManager !== "function") {
@@ -40,6 +43,9 @@
     }
     if (!INVENTORY_KEYS || typeof createInventory !== "function" || typeof createCommandDepot !== "function") {
         throw new Error("Lunar Factory: commandDepot.js must load before main.js.");
+    }
+    if (!ROBOT_STATES || !ROBOT_ROLES || typeof Robot !== "function") {
+        throw new Error("Lunar Factory: robot.js must load before main.js.");
     }
 
     const ui = {
@@ -97,6 +103,8 @@
         pointerDown: false,
         hoveredTile: null,
         hoveredWorld: null,
+        hoveredRobotId: null,
+        selectedRobotId: null,
         miningNodeId: null,
     };
 
@@ -117,6 +125,65 @@
     const inventory = createInventory(INITIAL_INVENTORY);
     const depot = createCommandDepot(terrain, { unloadRadiusTiles: 3.2 });
 
+    /** @type {Array<Robot>} */
+    let robots = [];
+
+    function spawnStarterRobots() {
+        const ts = terrain.worldTileSize;
+        robots = [
+            new Robot({
+                id: 1,
+                name: "MN-01",
+                role: ROBOT_ROLES.MINER,
+                x: depot.x - ts * 1.45,
+                y: depot.y + ts * 0.45,
+                heading: Math.PI,
+                preferredResource: RESOURCE_TYPES.ILMENITE,
+                autoDispatch: true,
+            }),
+            new Robot({
+                id: 2,
+                name: "SC-01",
+                role: ROBOT_ROLES.SCOUT,
+                x: depot.x + ts * 1.45,
+                y: depot.y - ts * 0.45,
+                heading: 0,
+                preferredResource: RESOURCE_TYPES.WATER_ICE,
+                autoDispatch: true,
+            }),
+            new Robot({
+                id: 3,
+                name: "HL-01",
+                role: ROBOT_ROLES.HAULER,
+                x: depot.x,
+                y: depot.y + ts * 1.65,
+                heading: Math.PI * 0.5,
+                preferredResource: RESOURCE_TYPES.REGOLITH,
+                autoDispatch: true,
+            }),
+        ];
+        state.selectedRobotId = null;
+        state.hoveredRobotId = null;
+    }
+
+    spawnStarterRobots();
+
+    function findRobotAtWorld(wx, wy) {
+        for (let i = robots.length - 1; i >= 0; i--) {
+            if (robots[i].containsPoint(wx, wy, 5)) {
+                return robots[i];
+            }
+        }
+        return null;
+    }
+
+    function getSelectedRobot() {
+        if (state.selectedRobotId === null) {
+            return null;
+        }
+        return robots.find((r) => r.id === state.selectedRobotId) || null;
+    }
+
     function syncInventoryHud() {
         for (let i = 0; i < INVENTORY_ORDER.length; i++) {
             const key = INVENTORY_ORDER[i];
@@ -129,8 +196,9 @@
 
     function syncHudMeta() {
         if (ui.hudMeta) {
+            const active = robots.filter((r) => r.state !== ROBOT_STATES.BROKEN).length;
             ui.hudMeta.textContent =
-                `MISSION ${formatClock(state.sessionTime)}  |  SEED ${terrain.seed}  |  ZOOM ${Math.round(camera.zoom * 100)}%  |  WASD/MMB PAN  •  C RESET  •  LMB MINE`;
+                `MISSION ${formatClock(state.sessionTime)}  |  CREW ${active}/${robots.length}  |  ZOOM ${Math.round(camera.zoom * 100)}%  |  CLICK ROBOT + B: FAULT/REPAIR`;
         }
     }
 
@@ -267,11 +335,15 @@
         if (stateManager.current !== GAME_STATES.PLAYING || state.pointerX < 0 || state.pointerY < 0) {
             state.hoveredTile = null;
             state.hoveredWorld = null;
+            state.hoveredRobotId = null;
             return;
         }
 
         state.hoveredWorld = camera.screenToWorld(state.pointerX, state.pointerY);
         state.hoveredTile = camera.screenToTile(state.pointerX, state.pointerY, terrain);
+
+        const hitRobot = findRobotAtWorld(state.hoveredWorld.x, state.hoveredWorld.y);
+        state.hoveredRobotId = hitRobot ? hitRobot.id : null;
 
         if (state.pointerDown && !camera.isDragging) {
             const hoveredNode = state.hoveredTile
@@ -305,6 +377,7 @@
         const nextSeed = (terrain.seed + 7919 + Math.floor(Math.random() * 100000)) >>> 0;
         terrain.regenerate(nextSeed);
         resources.generate(terrain);
+        spawnStarterRobots();
         camera.reset();
         updateHoveredTile();
         syncHudMeta();
@@ -319,6 +392,7 @@
         state.sessionTime = 0;
         inventory.reset(INITIAL_INVENTORY);
         resources.generate(terrain);
+        spawnStarterRobots();
         camera.reset();
         syncInventoryHud();
         syncHudMeta();
@@ -370,6 +444,15 @@
             zoom: camera.zoom,
             hideBars: Boolean(options.hideBars),
         });
+        for (let i = 0; i < robots.length; i++) {
+            const robot = robots[i];
+            robot.render(renderCtx, {
+                zoom: camera.zoom,
+                resources,
+                selected: robot.id === state.selectedRobotId,
+                hovered: robot.id === state.hoveredRobotId,
+            });
+        }
         renderCtx.restore();
     }
 
@@ -379,6 +462,7 @@
                 resetSession();
                 state.hoveredTile = null;
                 state.hoveredWorld = null;
+                state.hoveredRobotId = null;
             },
             update: (dt) => {
                 depot.update(dt);
@@ -413,6 +497,11 @@
 
                 depot.update(dt);
                 resources.update(dt);
+
+                const robotContext = { terrain, resources, depot, inventory };
+                for (let i = 0; i < robots.length; i++) {
+                    robots[i].update(dt, robotContext);
+                }
 
                 if (state.miningNodeId !== null) {
                     const node = resources.getNodeById(state.miningNodeId);
@@ -516,21 +605,41 @@
     }
 
     function drawTileInspector(renderCtx) {
-        if (!state.hoveredTile || !state.hoveredWorld) {
-            return;
-        }
-
         const pad = 16;
-        const colStr = String(state.hoveredTile.col).padStart(2, "0");
-        const rowStr = String(state.hoveredTile.row).padStart(2, "0");
-        const wx = Math.round(state.hoveredWorld.x);
-        const wy = Math.round(state.hoveredWorld.y);
-        const node = resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row);
+        const inspectedRobot =
+            robots.find((r) => r.id === state.hoveredRobotId) ||
+            getSelectedRobot();
 
         renderCtx.save();
         renderCtx.textAlign = "right";
         renderCtx.textBaseline = "bottom";
         renderCtx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+
+        if (inspectedRobot) {
+            const batPct = Math.round(inspectedRobot.batteryRatio * 100);
+            const cargoText = `${Math.floor(inspectedRobot.cargo.amount)}/${inspectedRobot.cargoCapacity}`;
+            renderCtx.fillStyle = inspectedRobot.state === ROBOT_STATES.BROKEN
+                ? "#f87171"
+                : inspectedRobot.roleConfig.color;
+            renderCtx.fillText(
+                `${inspectedRobot.name} [${inspectedRobot.role}]  ${inspectedRobot.state}  |  BAT ${batPct}%  |  CARGO ${cargoText}`,
+                viewport.width - pad,
+                viewport.height - pad
+            );
+            renderCtx.restore();
+            return;
+        }
+
+        if (!state.hoveredTile || !state.hoveredWorld) {
+            renderCtx.restore();
+            return;
+        }
+
+        const colStr = String(state.hoveredTile.col).padStart(2, "0");
+        const rowStr = String(state.hoveredTile.row).padStart(2, "0");
+        const wx = Math.round(state.hoveredWorld.x);
+        const wy = Math.round(state.hoveredWorld.y);
+        const node = resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row);
 
         if (depot.isOccupiedTile(state.hoveredTile.col, state.hoveredTile.row)) {
             renderCtx.fillStyle = "#fbbf24";
@@ -643,6 +752,19 @@
         }
     }
 
+    function toggleSelectedRobotFault() {
+        const robot = getSelectedRobot() || robots[0];
+        if (!robot) {
+            return;
+        }
+        if (robot.state === ROBOT_STATES.BROKEN) {
+            robot.repair(0.5, resources);
+        } else {
+            robot.breakDown("Manual fault test", resources);
+        }
+        syncHudMeta();
+    }
+
     function handleAction(action) {
         switch (action) {
             case "play":
@@ -703,6 +825,15 @@
             return;
         }
 
+        const worldPos = camera.screenToWorld(sx, sy);
+        const hitRobot = findRobotAtWorld(worldPos.x, worldPos.y);
+        if (hitRobot) {
+            state.selectedRobotId = hitRobot.id;
+            stopPointerMining();
+            return;
+        }
+
+        state.selectedRobotId = null;
         state.pointerDown = true;
         updateHoveredTile();
 
@@ -748,6 +879,7 @@
             state.pointerY = -1;
             state.hoveredTile = null;
             state.hoveredWorld = null;
+            state.hoveredRobotId = null;
             stopPointerMining();
         }
     }
@@ -819,6 +951,9 @@
                 camera.reset();
                 updateHoveredTile();
                 syncHudMeta();
+            } else if (key === "b") {
+                event.preventDefault();
+                toggleSelectedRobotFault();
             }
             return;
         }
@@ -914,12 +1049,18 @@
         TERRAIN_TYPES,
         RESOURCE_TYPES,
         INVENTORY_KEYS,
+        ROBOT_STATES,
+        ROBOT_ROLES,
+        Robot,
         stateManager,
         camera,
         terrain,
         resources,
         depot,
         inventory,
+        get robots() {
+            return robots;
+        },
         start: () => stateManager.transition(GAME_STATES.PLAYING),
         pause: () => stateManager.transition(GAME_STATES.PAUSED),
         resume: () => stateManager.transition(GAME_STATES.PLAYING),
