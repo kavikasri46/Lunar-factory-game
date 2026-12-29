@@ -12,12 +12,24 @@
         throw new Error("Lunar Factory: 2D Canvas rendering context is unavailable.");
     }
 
-    const { GAME_STATES, createStateManager, TERRAIN_TYPES, createTerrainGrid } = window;
+    const {
+        GAME_STATES,
+        createStateManager,
+        TERRAIN_TYPES,
+        createTerrainGrid,
+        RESOURCE_TYPES,
+        RESOURCE_ORDER,
+        createResourceManager,
+    } = window;
+
     if (!GAME_STATES || typeof createStateManager !== "function") {
         throw new Error("Lunar Factory: stateManager.js must load before main.js.");
     }
     if (!TERRAIN_TYPES || typeof createTerrainGrid !== "function") {
         throw new Error("Lunar Factory: terrainGrid.js must load before main.js.");
+    }
+    if (!RESOURCE_TYPES || typeof createResourceManager !== "function") {
+        throw new Error("Lunar Factory: resourceNodes.js must load before main.js.");
     }
 
     const ui = {
@@ -42,6 +54,14 @@
         minDim: 0,
     };
 
+    function createEmptyInventory() {
+        return {
+            [RESOURCE_TYPES.REGOLITH]: 0,
+            [RESOURCE_TYPES.ILMENITE]: 0,
+            [RESOURCE_TYPES.WATER_ICE]: 0,
+        };
+    }
+
     const state = {
         ambientTime: 0,
         sessionTime: 0,
@@ -53,15 +73,19 @@
         stars: createStarfield(STAR_COUNT),
         pointerX: -1,
         pointerY: -1,
+        pointerDown: false,
         hoveredTile: null,
+        miningNodeId: null,
+        inventory: createEmptyInventory(),
     };
 
     const stateManager = createStateManager(GAME_STATES.TITLE);
     const terrain = createTerrainGrid({ cols: 28, rows: 18, seed: 104729 });
+    const resources = createResourceManager();
+    resources.generate(terrain);
 
     /**
-     * Deterministic pseudo-random generator (Mulberry32) so the background
-     * starfield stays consistent across reloads and resizes.
+     * Deterministic pseudo-random generator (Mulberry32).
      * @param {number} seed
      */
     function createRng(seed) {
@@ -173,23 +197,53 @@
         render();
     }
 
+    function stopPointerMining() {
+        if (state.miningNodeId !== null) {
+            resources.setMiningActive(state.miningNodeId, false);
+            state.miningNodeId = null;
+        }
+        state.pointerDown = false;
+    }
+
     function updateHoveredTile() {
         if (stateManager.current !== GAME_STATES.PLAYING || state.pointerX < 0 || state.pointerY < 0) {
             state.hoveredTile = null;
             return;
         }
         state.hoveredTile = terrain.screenToTile(state.pointerX, state.pointerY);
+
+        if (state.pointerDown) {
+            const hoveredNode = state.hoveredTile
+                ? resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row)
+                : null;
+            const nextId = hoveredNode && !hoveredNode.depleted ? hoveredNode.id : null;
+            if (nextId !== state.miningNodeId) {
+                if (state.miningNodeId !== null) {
+                    resources.setMiningActive(state.miningNodeId, false);
+                }
+                state.miningNodeId = nextId;
+                if (nextId !== null) {
+                    resources.setMiningActive(nextId, true);
+                }
+            }
+        }
     }
 
     function regenerateTerrain() {
+        stopPointerMining();
         const nextSeed = (terrain.seed + 7919 + Math.floor(Math.random() * 100000)) >>> 0;
         terrain.regenerate(nextSeed);
+        resources.generate(terrain);
         updateHoveredTile();
         render();
     }
 
     function resetSession() {
+        stopPointerMining();
+        resources.stopAllMining();
         state.sessionTime = 0;
+        state.inventory = createEmptyInventory();
+        resources.generate(terrain);
     }
 
     function syncOverlayUI(activeState) {
@@ -214,7 +268,11 @@
             ui.overlay.classList.toggle("is-dimmed", isPaused || isGameOver);
         }
         if (isGameOver && ui.gameoverSummary) {
-            ui.gameoverSummary.textContent = `Session time: ${formatClock(state.sessionTime)}`;
+            const reg = Math.floor(state.inventory[RESOURCE_TYPES.REGOLITH]);
+            const ilm = Math.floor(state.inventory[RESOURCE_TYPES.ILMENITE]);
+            const ice = Math.floor(state.inventory[RESOURCE_TYPES.WATER_ICE]);
+            ui.gameoverSummary.textContent =
+                `Session ${formatClock(state.sessionTime)}  |  REG ${reg}  ILM ${ilm}  ICE ${ice}`;
         }
     }
 
@@ -226,6 +284,7 @@
             },
             render: (renderCtx) => {
                 terrain.render(renderCtx, viewport);
+                resources.render(renderCtx, terrain, { hideBars: true });
             },
         });
 
@@ -236,8 +295,29 @@
                 }
                 updateHoveredTile();
             },
+            onExit: () => {
+                stopPointerMining();
+            },
             update: (dt) => {
                 state.sessionTime += dt;
+                resources.update(dt);
+
+                // Active pointer hold-to-mine loop for testing node depletion & progress bars
+                if (state.miningNodeId !== null) {
+                    const node = resources.getNodeById(state.miningNodeId);
+                    if (node && !node.depleted) {
+                        const meta = resources.getMeta(node.type);
+                        const result = resources.mineNode(node, meta.harvestRate * dt);
+                        if (result.extracted > 0) {
+                            state.inventory[result.type] += result.extracted;
+                        }
+                        if (result.depleted) {
+                            state.miningNodeId = null;
+                        }
+                    } else {
+                        state.miningNodeId = null;
+                    }
+                }
             },
             render: (renderCtx) => {
                 const pulse = 0.85 + 0.15 * Math.sin(state.sessionTime * 5);
@@ -245,6 +325,7 @@
                     hoveredTile: state.hoveredTile,
                     pulse,
                 });
+                resources.render(renderCtx, terrain);
                 drawPlayingHud(renderCtx);
             },
         });
@@ -255,12 +336,14 @@
                     hoveredTile: state.hoveredTile,
                     pulse: 0.45,
                 });
+                resources.render(renderCtx, terrain);
             },
         });
 
         stateManager.registerHandler(GAME_STATES.GAMEOVER, {
             render: (renderCtx) => {
                 terrain.render(renderCtx, viewport);
+                resources.render(renderCtx, terrain, { hideBars: true });
             },
         });
 
@@ -310,7 +393,6 @@
 
     function drawPlayingHud(renderCtx) {
         const pad = 16;
-        const { counts } = terrain;
 
         renderCtx.save();
         renderCtx.textBaseline = "top";
@@ -319,28 +401,63 @@
         renderCtx.fillStyle = "rgba(219, 234, 254, 0.94)";
         renderCtx.fillText(`MISSION ${formatClock(state.sessionTime)}  |  SEED ${terrain.seed}`, pad, pad);
 
-        renderCtx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-        renderCtx.fillStyle = "rgba(125, 211, 252, 0.72)";
-        renderCtx.fillText(
-            `REGOLITH ${counts.regolith}  |  RIDGE ${counts.ridge}  |  CRATER ${counts.crater}  |  M: NEW MAP  P: PAUSE  G: END`,
-            pad,
-            pad + 19
-        );
+        // Color-coded mined resource inventory summary
+        let cursorX = pad;
+        const rowY = pad + 20;
+        renderCtx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 
-        // Tile inspector readout on bottom-right during hover
+        for (let i = 0; i < RESOURCE_ORDER.length; i++) {
+            const type = RESOURCE_ORDER[i];
+            const meta = resources.getMeta(type);
+            const mined = Math.floor(state.inventory[type]);
+
+            renderCtx.fillStyle = meta.color;
+            renderCtx.beginPath();
+            renderCtx.arc(cursorX + 4, rowY + 5.5, 3.5, 0, Math.PI * 2);
+            renderCtx.fill();
+
+            const text = `${meta.shortLabel} ${mined}`;
+            renderCtx.fillStyle = "rgba(226, 232, 240, 0.9)";
+            renderCtx.fillText(text, cursorX + 12, rowY);
+            cursorX += renderCtx.measureText(text).width + 26;
+        }
+
+        renderCtx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+        renderCtx.fillStyle = "rgba(125, 211, 252, 0.68)";
+        renderCtx.fillText("HOLD CLICK DEPOSIT: MINE  |  M: NEW MAP  P: PAUSE  G: END", cursorX, rowY);
+
+        // Bottom-right hovered tile / resource node inspector
         if (state.hoveredTile) {
-            const meta = terrain.getMeta(state.hoveredTile.type);
             const colStr = String(state.hoveredTile.col).padStart(2, "0");
             const rowStr = String(state.hoveredTile.row).padStart(2, "0");
+            const node = resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row);
+
             renderCtx.textAlign = "right";
             renderCtx.textBaseline = "bottom";
             renderCtx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-            renderCtx.fillStyle = `rgba(${meta.accentRgb}, 0.95)`;
-            renderCtx.fillText(
-                `TILE [${colStr}, ${rowStr}]  ${meta.label}  //  ${meta.status}`,
-                viewport.width - pad,
-                viewport.height - pad
-            );
+
+            if (node) {
+                const rMeta = resources.getMeta(node.type);
+                const status = node.depleted
+                    ? "DEPLETED"
+                    : `${Math.ceil(node.amount)}/${node.maxAmount} (${Math.round(node.ratio * 100)}%)`;
+                renderCtx.fillStyle = node.depleted
+                    ? "rgba(148, 163, 184, 0.85)"
+                    : rMeta.color;
+                renderCtx.fillText(
+                    `TILE [${colStr}, ${rowStr}]  ${rMeta.label}  //  ${status}`,
+                    viewport.width - pad,
+                    viewport.height - pad
+                );
+            } else {
+                const tMeta = terrain.getMeta(state.hoveredTile.type);
+                renderCtx.fillStyle = `rgba(${tMeta.accentRgb}, 0.95)`;
+                renderCtx.fillText(
+                    `TILE [${colStr}, ${rowStr}]  ${tMeta.label}  //  ${tMeta.status}`,
+                    viewport.width - pad,
+                    viewport.height - pad
+                );
+            }
         }
 
         renderCtx.restore();
@@ -357,17 +474,13 @@
         ctx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
         ctx.fillStyle = "rgba(148, 163, 184, 0.72)";
         ctx.fillText(
-            `STATE ${stateManager.current}  |  ${fpsLabel}  |  ${terrain.cols}x${terrain.rows} GRID  |  ${width}x${height} CSS  |  DPR ${dpr.toFixed(2)}`,
+            `STATE ${stateManager.current}  |  ${fpsLabel}  |  ${resources.nodes.length} NODES  |  ${width}x${height} CSS  |  DPR ${dpr.toFixed(2)}`,
             pad,
             height - pad
         );
         ctx.restore();
     }
 
-    /**
-     * Advances simulation state strictly separated from rendering.
-     * @param {number} dt Clamped elapsed time in seconds.
-     */
     function update(dt) {
         if (stateManager.current !== GAME_STATES.PAUSED) {
             state.ambientTime += dt;
@@ -375,9 +488,6 @@
         stateManager.update(dt);
     }
 
-    /**
-     * Draws the current frame based purely on the latest state.
-     */
     function render() {
         drawSpaceBackground();
         drawStarfield(state.ambientTime);
@@ -450,6 +560,24 @@
         }
     }
 
+    function handlePointerDown(event) {
+        if (event.button !== 0 || stateManager.current !== GAME_STATES.PLAYING) {
+            return;
+        }
+        const rect = canvas.getBoundingClientRect();
+        state.pointerX = event.clientX - rect.left;
+        state.pointerY = event.clientY - rect.top;
+        state.pointerDown = true;
+        updateHoveredTile();
+
+        const tile = state.hoveredTile;
+        const node = tile ? resources.getNodeAt(tile.col, tile.row) : null;
+        if (node && !node.depleted) {
+            state.miningNodeId = node.id;
+            resources.setMiningActive(node.id, true);
+        }
+    }
+
     function handlePointerMove(event) {
         const rect = canvas.getBoundingClientRect();
         state.pointerX = event.clientX - rect.left;
@@ -457,10 +585,15 @@
         updateHoveredTile();
     }
 
+    function handlePointerUp() {
+        stopPointerMining();
+    }
+
     function handlePointerLeave() {
         state.pointerX = -1;
         state.pointerY = -1;
         state.hoveredTile = null;
+        stopPointerMining();
     }
 
     function handleKeyDown(event) {
@@ -523,7 +656,10 @@
             });
         });
 
+        canvas.addEventListener("pointerdown", handlePointerDown);
         canvas.addEventListener("pointermove", handlePointerMove, { passive: true });
+        window.addEventListener("pointerup", handlePointerUp, { passive: true });
+        window.addEventListener("pointercancel", handlePointerUp, { passive: true });
         canvas.addEventListener("pointerleave", handlePointerLeave, { passive: true });
         window.addEventListener("keydown", handleKeyDown);
 
@@ -540,7 +676,9 @@
         }
 
         document.addEventListener("visibilitychange", () => {
-            if (!document.hidden) {
+            if (document.hidden) {
+                stopPointerMining();
+            } else {
                 state.lastTimestamp = performance.now();
             }
         });
@@ -557,8 +695,13 @@
     window.LunarFactory = Object.freeze({
         GAME_STATES,
         TERRAIN_TYPES,
+        RESOURCE_TYPES,
         stateManager,
         terrain,
+        resources,
+        get inventory() {
+            return state.inventory;
+        },
         start: () => stateManager.transition(GAME_STATES.PLAYING),
         pause: () => stateManager.transition(GAME_STATES.PAUSED),
         resume: () => stateManager.transition(GAME_STATES.PLAYING),
