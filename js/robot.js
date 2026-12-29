@@ -29,8 +29,8 @@
             maxBattery: 100,
             cargoCapacity: 36,
             mineRate: 20,
-            moveDrainRate: 2.1,
-            mineDrainRate: 3.1,
+            moveDrainRate: 2.6,
+            mineDrainRate: 3.8,
             chargeRate: 30,
         }),
         [ROBOT_ROLES.MINER]: Object.freeze({
@@ -280,7 +280,7 @@
                 ? Math.min(this.maxBattery, Math.max(0, options.battery))
                 : this.maxBattery;
             this.lowBatteryThreshold =
-                Number.isFinite(options.lowBatteryThreshold) ? options.lowBatteryThreshold : 0.22;
+                Number.isFinite(options.lowBatteryThreshold) ? options.lowBatteryThreshold : 0.28;
             this.moveDrainRate =
                 Number.isFinite(options.moveDrainRate) ? options.moveDrainRate : roleDefaults.moveDrainRate;
             this.mineDrainRate =
@@ -314,6 +314,8 @@
             this.targetNodeId = null;
             this.targetPos = null;
             this.activeMiningNodeId = null;
+            this.chargeTarget = null;
+            this.activeChargeSource = null;
             this.path = [];
             this.pathIndex = 0;
 
@@ -389,6 +391,13 @@
             this.timeInState = 0;
             this.statusReason = reason || nextState;
 
+            if (nextState !== ROBOT_STATES.CHARGING) {
+                this.activeChargeSource = null;
+            }
+            if (nextState !== ROBOT_STATES.RETURNING) {
+                this.chargeTarget = null;
+            }
+
             if (
                 nextState === ROBOT_STATES.IDLE ||
                 nextState === ROBOT_STATES.MINING ||
@@ -416,6 +425,81 @@
             this.pathIndex = 0;
         }
 
+        getBuildingBlockFn(buildings) {
+            if (!buildings) {
+                return null;
+            }
+            if (typeof buildings.isTileBlocking === "function") {
+                return (c, r) => buildings.isTileBlocking(c, r);
+            }
+            return (c, r) => buildings.isTileOccupied(c, r);
+        }
+
+        findNearestChargeStation(depot, buildings, terrain) {
+            let best = null;
+            let bestDist = Infinity;
+
+            if (depot) {
+                best = {
+                    kind: "DEPOT",
+                    id: 0,
+                    x: depot.x,
+                    y: depot.y,
+                    col: Math.floor(depot.x / terrain.worldTileSize),
+                    row: Math.floor(depot.y / terrain.worldTileSize),
+                    radius: depot.unloadRadius,
+                };
+                bestDist = Math.hypot(depot.x - this.position.x, depot.y - this.position.y);
+            }
+
+            if (buildings && typeof buildings.getChargingPads === "function") {
+                const pads = buildings.getChargingPads(terrain);
+                for (let i = 0; i < pads.length; i++) {
+                    const pad = pads[i];
+                    const d = Math.hypot(pad.x - this.position.x, pad.y - this.position.y);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        best = pad;
+                    }
+                }
+            }
+
+            return best;
+        }
+
+        commandCharge(depot, buildings, terrain, resources = null, pathfinder = null, reason = "Low battery — seeking charge pad") {
+            if (this.state === ROBOT_STATES.BROKEN) {
+                return false;
+            }
+            const station = this.findNearestChargeStation(depot, buildings, terrain);
+            if (!station) {
+                return false;
+            }
+            this.targetNodeId = null;
+            this.targetPos = { x: station.x, y: station.y };
+            this.setState(ROBOT_STATES.RETURNING, reason, resources);
+            this.chargeTarget = station;
+
+            if (pathfinder && terrain) {
+                const blockFn = this.getBuildingBlockFn(buildings);
+                const pfOpts = blockFn ? { isBuildingBlocked: blockFn } : {};
+                this.setPath(
+                    pathfinder.findWorldPath(
+                        this.position.x,
+                        this.position.y,
+                        station.col,
+                        station.row,
+                        terrain,
+                        depot,
+                        pfOpts
+                    )
+                );
+            } else {
+                this.clearPath();
+            }
+            return true;
+        }
+
         assignNode(node, terrain, resources = null, pathfinder = null, depot = null, buildings = null) {
             if (!node || node.depleted || this.state === ROBOT_STATES.BROKEN) {
                 return false;
@@ -427,9 +511,8 @@
                 y: rect.y + rect.size * 0.5,
             };
             if (pathfinder) {
-                const pfOpts = buildings
-                    ? { isBuildingBlocked: (c, r) => buildings.isTileOccupied(c, r) }
-                    : {};
+                const blockFn = this.getBuildingBlockFn(buildings);
+                const pfOpts = blockFn ? { isBuildingBlocked: blockFn } : {};
                 const waypoints = pathfinder.findWorldPath(
                     this.position.x,
                     this.position.y,
@@ -455,9 +538,8 @@
             if (depot && terrain && pathfinder) {
                 const goalCol = Math.floor(depot.x / terrain.worldTileSize);
                 const goalRow = Math.floor(depot.y / terrain.worldTileSize);
-                const pfOpts = buildings
-                    ? { isBuildingBlocked: (c, r) => buildings.isTileOccupied(c, r) }
-                    : {};
+                const blockFn = this.getBuildingBlockFn(buildings);
+                const pfOpts = blockFn ? { isBuildingBlocked: blockFn } : {};
                 const waypoints = pathfinder.findWorldPath(
                     this.position.x,
                     this.position.y,
@@ -702,8 +784,8 @@
                         break;
                     }
 
-                    if (this.isLowBattery && depot) {
-                        this.commandReturn(depot, "Low battery", resources, terrain, pathfinder, buildings);
+                    if (this.isLowBattery && (depot || buildings)) {
+                        this.commandCharge(depot, buildings, terrain, resources, pathfinder, "Low battery");
                         break;
                     }
 
@@ -733,8 +815,8 @@
                         break;
                     }
 
-                    if (this.isLowBattery && depot) {
-                        this.commandReturn(depot, "Low battery", resources, terrain, pathfinder);
+                    if (this.isLowBattery && (depot || buildings)) {
+                        this.commandCharge(depot, buildings, terrain, resources, pathfinder, "Low battery — seeking charge pad");
                         break;
                     }
 
@@ -744,9 +826,8 @@
                     this.targetPos = { x: tx, y: ty };
 
                     if (pathfinder && this.path.length === 0) {
-                        const pfOpts = buildings
-                            ? { isBuildingBlocked: (c, r) => buildings.isTileOccupied(c, r) }
-                            : {};
+                        const blockFn = this.getBuildingBlockFn(buildings);
+                        const pfOpts = blockFn ? { isBuildingBlocked: blockFn } : {};
                         this.setPath(
                             pathfinder.findWorldPath(
                                 this.position.x,
@@ -861,30 +942,39 @@
                         } else if (result.depleted) {
                             this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder, buildings);
                         } else if (this.isLowBattery) {
-                            this.commandReturn(depot, "Low battery — returning", resources, terrain, pathfinder, buildings);
+                            this.commandCharge(depot, buildings, terrain, resources, pathfinder, "Low battery — seeking charge pad");
                         }
                     }
                     break;
                 }
 
                 case ROBOT_STATES.RETURNING: {
-                    if (!depot) {
-                        this.setState(ROBOT_STATES.IDLE, "No depot", resources);
+                    const station = this.chargeTarget || (depot
+                        ? {
+                              kind: "DEPOT",
+                              id: 0,
+                              x: depot.x,
+                              y: depot.y,
+                              col: Math.floor(depot.x / terrain.worldTileSize),
+                              row: Math.floor(depot.y / terrain.worldTileSize),
+                              radius: depot.unloadRadius,
+                          }
+                        : null);
+
+                    if (!station) {
+                        this.setState(ROBOT_STATES.IDLE, "No station", resources);
                         break;
                     }
 
                     if (pathfinder && this.path.length === 0) {
-                        const goalCol = Math.floor(depot.x / terrain.worldTileSize);
-                        const goalRow = Math.floor(depot.y / terrain.worldTileSize);
-                        const pfOpts = buildings
-                            ? { isBuildingBlocked: (c, r) => buildings.isTileOccupied(c, r) }
-                            : {};
+                        const blockFn = this.getBuildingBlockFn(buildings);
+                        const pfOpts = blockFn ? { isBuildingBlocked: blockFn } : {};
                         this.setPath(
                             pathfinder.findWorldPath(
                                 this.position.x,
                                 this.position.y,
-                                goalCol,
-                                goalRow,
+                                station.col,
+                                station.row,
                                 terrain,
                                 depot,
                                 pfOpts
@@ -892,16 +982,29 @@
                         );
                     }
 
-                    const remainingDist = this.followPath(depot.x, depot.y, dt, terrain, tracks, depot, robots);
+                    const remainingDist = this.followPath(station.x, station.y, dt, terrain, tracks, depot, robots);
                     if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                         break;
                     }
 
-                    if (depot.isInUnloadZone(this.position.x, this.position.y) || remainingDist <= depot.unloadRadius * 0.88) {
+                    const inDepotZone = depot && depot.isInUnloadZone(this.position.x, this.position.y);
+                    const inStationRange = remainingDist <= station.radius * (station.kind === "PAD" ? 0.8 : 0.88);
+
+                    if (inDepotZone || inStationRange) {
                         this.clearPath();
-                        this.unloadIntoDepot(depot, inventory, particles, resources);
+                        if (inDepotZone) {
+                            this.unloadIntoDepot(depot, inventory, particles, resources);
+                        }
                         if (this.batteryRatio < 0.99) {
-                            this.setState(ROBOT_STATES.CHARGING, "Charging at depot", resources);
+                            const source = inDepotZone
+                                ? { x: depot.x, y: depot.y, kind: "DEPOT" }
+                                : { x: station.x, y: station.y, kind: "PAD" };
+                            this.setState(
+                                ROBOT_STATES.CHARGING,
+                                source.kind === "PAD" ? "Charging at pad" : "Charging at depot",
+                                resources
+                            );
+                            this.activeChargeSource = source;
                         } else {
                             this.setState(ROBOT_STATES.IDLE, "Unloaded", resources);
                         }
@@ -912,10 +1015,17 @@
                 case ROBOT_STATES.CHARGING: {
                     this.velocity.x = 0;
                     this.velocity.y = 0;
+                    if (!this.activeChargeSource && depot) {
+                        const nearest = this.findNearestChargeStation(depot, buildings, terrain);
+                        this.activeChargeSource = nearest
+                            ? { x: nearest.x, y: nearest.y, kind: nearest.kind }
+                            : { x: depot.x, y: depot.y, kind: "DEPOT" };
+                    }
                     const chargeScale = powerGrid && powerGrid.isBrownout ? 0.15 : 1;
                     this.battery = Math.min(this.maxBattery, this.battery + this.chargeRate * chargeScale * dt);
                     if (this.battery >= this.maxBattery - 0.001) {
                         this.battery = this.maxBattery;
+                        this.activeChargeSource = null;
                         this.setState(ROBOT_STATES.IDLE, "Fully charged", resources);
                     }
                     break;
@@ -1167,19 +1277,95 @@
          * visor glows) ABOVE the subtle lunar night shadow wash so robot
          * headings stay crisp and glowing through the dark.
          */
-        renderHeadingGlow(ctx) {
+        renderHeadingGlow(ctx, zoom = 1) {
             const isBroken = this.state === ROBOT_STATES.BROKEN;
             const { x, y } = this.position;
             const isMoving =
                 this.state === ROBOT_STATES.MOVING_TO_MINE ||
                 this.state === ROBOT_STATES.RETURNING;
 
+            // Crackling GREEN wireless energy arc from Charging Pad / Depot when CHARGING
+            if (this.state === ROBOT_STATES.CHARGING && this.activeChargeSource) {
+                const sx = this.activeChargeSource.x;
+                const sy = this.activeChargeSource.y;
+                const dx = x - sx;
+                const dy = y - sy;
+                const dist = Math.hypot(dx, dy);
+
+                if (dist > 4) {
+                    const nx = -dy / dist;
+                    const ny = dx / dist;
+                    const segments = Math.max(4, Math.min(10, Math.round(dist / 16)));
+
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.moveTo(sx, sy);
+                    for (let i = 1; i < segments; i++) {
+                        const t = i / segments;
+                        const jitter = Math.sin(this.animTime * 34 + i * 2.7 + this.id) * 6;
+                        ctx.lineTo(sx + dx * t + nx * jitter, sy + dy * t + ny * jitter);
+                    }
+                    ctx.lineTo(x, y);
+                    ctx.strokeStyle = "rgba(52, 211, 153, 0.45)";
+                    ctx.lineWidth = Math.max(3, 5.2 / zoom);
+                    ctx.stroke();
+
+                    ctx.strokeStyle = "#a7f3d0";
+                    ctx.lineWidth = Math.max(1.1, 1.8 / zoom);
+                    ctx.stroke();
+                    ctx.restore();
+                }
+
+                ctx.save();
+                ctx.strokeStyle = "rgba(52, 211, 153, 0.92)";
+                ctx.lineWidth = Math.max(1.5, 2.2 / zoom);
+                ctx.beginPath();
+                ctx.arc(x, y, this.radius + 5, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * this.batteryRatio);
+                ctx.stroke();
+                ctx.restore();
+            }
+
+            // Blinking alert badge above frozen depleted/broken bots (visible at night)
+            if (isBroken) {
+                const flash = Math.sin(this.animTime * 11) > 0;
+                ctx.save();
+                if (flash) {
+                    ctx.fillStyle = "rgba(239, 68, 68, 0.96)";
+                    ctx.beginPath();
+                    ctx.arc(x, y - this.radius - 10, 6.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "700 9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText("!", x, y - this.radius - 9.5);
+                }
+                if (this.battery <= 0) {
+                    ctx.font = "700 8px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "top";
+                    ctx.fillStyle = flash ? "#fca5a5" : "#ef4444";
+                    ctx.fillText("DEPLETED", x, y + this.radius + 5);
+                }
+                ctx.restore();
+            } else if (this.isLowBattery && this.state !== ROBOT_STATES.CHARGING) {
+                const flash = Math.sin(this.animTime * 9) > 0;
+                if (flash) {
+                    ctx.save();
+                    ctx.font = "700 8px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "bottom";
+                    ctx.fillStyle = "#fbbf24";
+                    ctx.fillText("LOW BAT", x, y - this.radius - 6);
+                    ctx.restore();
+                }
+            }
+
             ctx.save();
             ctx.translate(x, y);
             ctx.rotate(this.heading);
 
             if (!isBroken) {
-                // Additive-style warm headlamp beam cutting through lunar night
                 const beamLen = isMoving ? 58 : 34;
                 const beamHalfW = isMoving ? 20 : 12;
                 const cone = ctx.createLinearGradient(8, 0, beamLen, 0);
@@ -1195,7 +1381,6 @@
                 ctx.closePath();
                 ctx.fill();
 
-                // Bright twin headlight lenses
                 ctx.fillStyle = "#fef9c3";
                 ctx.beginPath();
                 ctx.arc(8.5, -3.5, 1.5, 0, Math.PI * 2);
@@ -1203,7 +1388,6 @@
                 ctx.fill();
             }
 
-            // Glowing top state strobe
             const ledColor = isBroken
                 ? Math.sin(this.animTime * 12) > 0
                     ? "rgba(248, 113, 113, 0.9)"

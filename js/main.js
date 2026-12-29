@@ -651,7 +651,7 @@
         });
         buildings.renderGlowLayer(renderCtx, terrain, powerGrid);
         for (let i = 0; i < robots.length; i++) {
-            robots[i].renderHeadingGlow(renderCtx);
+            robots[i].renderHeadingGlow(renderCtx, camera.zoom);
         }
         particles.render(renderCtx, camera.zoom);
 
@@ -922,6 +922,8 @@
                     : `+${(cfg.solarOutput * powerGrid.sunlight).toFixed(1)} kW`;
             } else if (cfg.batteryBonus > 0) {
                 info = `+${cfg.batteryBonus} kWh BUFFER (${Math.round(powerGrid.batteryRatio * 100)}%)`;
+            } else if (hoveredBuilding.type === BUILDING_TYPES.CHARGING_PAD) {
+                info = `INDUCTION PAD  -${cfg.demand} kW  •  R-CLICK SALVAGE`;
             } else {
                 info = `${hoveredBuilding.active ? "ACTIVE" : "STANDBY"}  -${cfg.demand} kW  •  R-CLICK SALVAGE`;
             }
@@ -1292,6 +1294,13 @@
                     state.selectedBuildType === BUILDING_TYPES.ICE_REFINERY
                         ? null
                         : BUILDING_TYPES.ICE_REFINERY
+                );
+            } else if (key === "5") {
+                event.preventDefault();
+                setBuildMode(
+                    state.selectedBuildType === BUILDING_TYPES.CHARGING_PAD
+                        ? null
+                        : BUILDING_TYPES.CHARGING_PAD
                 );
             } else if (key === "escape" && state.selectedBuildType) {
                 event.preventDefault();
