@@ -55,6 +55,10 @@ body {
     background-color: var(--space-deep);
 }
 
+#game-canvas.is-panning {
+    cursor: grabbing;
+}
+
 .hud-overlay {
     position: fixed;
     inset: 0;

@@ -196,6 +196,9 @@
     function createTerrainGrid(options = {}) {
         const cols = options.cols || 28;
         const rows = options.rows || 18;
+        const worldTileSize = options.tileSize || 48;
+        const worldWidth = cols * worldTileSize;
+        const worldHeight = rows * worldTileSize;
         let seed = (options.seed === undefined ? 104729 : options.seed) >>> 0;
 
         /** @type {Array<Array<object>>} */
@@ -204,20 +207,11 @@
         let craters = [];
         let counts = { total: cols * rows, regolith: 0, ridge: 0, crater: 0 };
 
-        // Offscreen rendering cache
+        // Offscreen rendering cache in world-aligned hi-res pixels
         const cacheCanvas = document.createElement("canvas");
         const cacheCtx = cacheCanvas.getContext("2d");
         let dustCanvas = createDustTextureCanvas(seed);
         let cacheKey = "";
-
-        const layout = {
-            originX: 0,
-            originY: 0,
-            tileSize: 32,
-            width: cols * 32,
-            height: rows * 32,
-            dpr: 1,
-        };
 
         function generate(newSeed) {
             seed = (newSeed === undefined ? seed : newSeed) >>> 0;
@@ -392,42 +386,23 @@
             counts = { total: cols * rows, regolith, ridge, crater };
         }
 
-        function computeLayout(viewport) {
-            const padX = Math.max(24, Math.min(64, viewport.width * 0.04));
-            const padTop = Math.max(58, Math.min(78, viewport.height * 0.09));
-            const padBottom = Math.max(46, Math.min(64, viewport.height * 0.07));
-            const availW = Math.max(cols * 8, viewport.width - padX * 2);
-            const availH = Math.max(rows * 8, viewport.height - padTop - padBottom);
-
-            const tileSize = Math.max(8, Math.floor(Math.min(availW / cols, availH / rows)));
-            const width = tileSize * cols;
-            const height = tileSize * rows;
-            const originX = Math.floor((viewport.width - width) * 0.5);
-            const originY = Math.floor(padTop + (availH - height) * 0.5);
-
-            layout.originX = originX;
-            layout.originY = originY;
-            layout.tileSize = tileSize;
-            layout.width = width;
-            layout.height = height;
-            layout.dpr = viewport.dpr;
-        }
-
-        function rebuildCache() {
+        function rebuildCache(cacheScale) {
             if (!cacheCtx) {
                 return;
             }
 
-            const { width, height, tileSize, dpr } = layout;
-            const pixelW = Math.max(1, Math.round(width * dpr));
-            const pixelH = Math.max(1, Math.round(height * dpr));
+            const width = worldWidth;
+            const height = worldHeight;
+            const tileSize = worldTileSize;
+            const pixelW = Math.max(1, Math.round(width * cacheScale));
+            const pixelH = Math.max(1, Math.round(height * cacheScale));
 
             if (cacheCanvas.width !== pixelW || cacheCanvas.height !== pixelH) {
                 cacheCanvas.width = pixelW;
                 cacheCanvas.height = pixelH;
             }
 
-            cacheCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            cacheCtx.setTransform(cacheScale, 0, 0, cacheScale, 0, 0);
             cacheCtx.imageSmoothingEnabled = true;
             cacheCtx.imageSmoothingQuality = "high";
             cacheCtx.clearRect(0, 0, width, height);
@@ -485,10 +460,10 @@
             drawRidges(cacheCtx, tileSize);
 
             // 7. Crisp physical-pixel-aligned 2D tile grid lines
-            drawGridLines(cacheCtx, width, height, tileSize, dpr);
+            drawGridLines(cacheCtx, width, height, tileSize, cacheScale);
 
             // 8. Highlight starter buildable regolith pad outline subtly
-            drawCenterPadMarker(cacheCtx, tileSize, dpr);
+            drawCenterPadMarker(cacheCtx, tileSize, cacheScale);
 
             // 9. Very faint orbital vignette along sector edges
             const edgeGrad = cacheCtx.createRadialGradient(
@@ -932,36 +907,25 @@
             return Boolean(tile && tile.passable);
         }
 
-        function screenToTile(screenX, screenY) {
-            const localX = screenX - layout.originX;
-            const localY = screenY - layout.originY;
-            if (localX < 0 || localY < 0 || localX >= layout.width || localY >= layout.height) {
-                return null;
-            }
-            const col = Math.floor(localX / layout.tileSize);
-            const row = Math.floor(localY / layout.tileSize);
-            return getTile(col, row);
-        }
-
-        function tileToScreen(col, row) {
+        function tileToWorld(col, row) {
             return {
-                x: layout.originX + col * layout.tileSize,
-                y: layout.originY + row * layout.tileSize,
-                size: layout.tileSize,
+                x: col * worldTileSize,
+                y: row * worldTileSize,
+                size: worldTileSize,
             };
         }
 
-        function drawTileHighlight(ctx, tile, pulse = 1) {
+        function drawTileHighlight(ctx, tile, zoom, pulse = 1) {
             const meta = TERRAIN_META[tile.type];
-            const rect = tileToScreen(tile.col, tile.row);
-            const b = Math.max(5, Math.min(11, rect.size * 0.28));
+            const rect = tileToWorld(tile.col, tile.row);
+            const b = Math.max(6, Math.min(14, rect.size * 0.28));
 
             ctx.save();
             ctx.fillStyle = `rgba(${meta.accentRgb}, ${(0.12 * pulse).toFixed(3)})`;
             ctx.fillRect(rect.x, rect.y, rect.size, rect.size);
 
-            ctx.strokeStyle = `rgba(${meta.accentRgb}, ${(0.88 * pulse).toFixed(3)})`;
-            ctx.lineWidth = 1.75;
+            ctx.strokeStyle = `rgba(${meta.accentRgb}, ${(0.9 * pulse).toFixed(3)})`;
+            ctx.lineWidth = Math.max(1.2, 2 / zoom);
             ctx.beginPath();
             ctx.moveTo(rect.x, rect.y + b);
             ctx.lineTo(rect.x, rect.y);
@@ -982,15 +946,18 @@
             ctx.restore();
         }
 
-        function render(ctx, viewport, options = {}) {
-            computeLayout(viewport);
-            const nextKey = `${seed}|${layout.tileSize}|${viewport.dpr}`;
+        /**
+         * Renders the lunar terrain in world coordinates (0..worldWidth, 0..worldHeight).
+         * Expects the camera transform to already be applied on `ctx`.
+         */
+        function render(ctx, dpr, zoom, options = {}) {
+            const maxDimScale = 4096 / Math.max(worldWidth, worldHeight);
+            const cacheScale = Math.min(maxDimScale, Math.min(3, Math.max(2, dpr * 1.5)));
+            const nextKey = `${seed}|${cacheScale.toFixed(2)}`;
             if (cacheKey !== nextKey) {
-                rebuildCache();
+                rebuildCache(cacheScale);
                 cacheKey = nextKey;
             }
-
-            const { originX, originY, width, height, dpr } = layout;
 
             // Subtle orbital shadow separating the lunar surface slab from deep space
             ctx.save();
@@ -998,22 +965,21 @@
             ctx.shadowBlur = 32;
             ctx.shadowOffsetY = 12;
             ctx.fillStyle = "#040711";
-            ctx.fillRect(originX, originY, width, height);
+            ctx.fillRect(0, 0, worldWidth, worldHeight);
             ctx.restore();
 
-            // Crisp 1:1 physical-pixel terrain cache blit
-            ctx.drawImage(cacheCanvas, originX, originY, width, height);
+            // Crisp hi-res cached lunar surface blitted in world coordinates
+            ctx.drawImage(cacheCanvas, 0, 0, worldWidth, worldHeight);
 
             // Clean thin sector frame border
             ctx.save();
-            const snap = (v) => (Math.round(v * dpr) + 0.5) / dpr;
-            ctx.strokeStyle = "rgba(125, 211, 252, 0.32)";
-            ctx.lineWidth = 1 / dpr;
-            ctx.strokeRect(snap(originX), snap(originY), width, height);
+            ctx.strokeStyle = "rgba(125, 211, 252, 0.36)";
+            ctx.lineWidth = Math.max(0.8, 1.2 / zoom);
+            ctx.strokeRect(0, 0, worldWidth, worldHeight);
             ctx.restore();
 
             if (options.hoveredTile) {
-                drawTileHighlight(ctx, options.hoveredTile, options.pulse || 1);
+                drawTileHighlight(ctx, options.hoveredTile, zoom, options.pulse || 1);
             }
         }
 
@@ -1022,6 +988,9 @@
         return Object.freeze({
             cols,
             rows,
+            worldTileSize,
+            worldWidth,
+            worldHeight,
             get seed() {
                 return seed;
             },
@@ -1034,13 +1003,11 @@
             get counts() {
                 return counts;
             },
-            getLayout: () => ({ ...layout }),
             getTile,
             getMeta: (type) => TERRAIN_META[type],
             isBuildable,
             isPassable,
-            screenToTile,
-            tileToScreen,
+            tileToWorld,
             regenerate: (newSeed) => generate(newSeed),
             render,
         });

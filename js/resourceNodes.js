@@ -509,15 +509,15 @@
             }
         }
 
-        function drawDepletionBar(ctx, node, cx, tileTop, tileSize, dpr) {
+        function drawDepletionBar(ctx, node, cx, tileTop, tileSize, zoom) {
             const meta = RESOURCE_META[node.type];
             const ratio = node.ratio;
-            const barW = Math.max(30, tileSize * 1.18);
-            const barH = Math.max(5, Math.min(8, tileSize * 0.18));
-            const x = Math.round(cx - barW * 0.5);
-            const y = Math.round(tileTop - barH - Math.max(5, tileSize * 0.14));
+            const barW = Math.max(36, tileSize * 1.18);
+            const barH = Math.max(6, Math.min(9, tileSize * 0.16));
+            const x = cx - barW * 0.5;
+            const y = tileTop - barH - Math.max(6, tileSize * 0.14);
 
-            // Bar color shifts gently toward warning red when nearly depleted
+            // Bar color shifts toward warning red when nearly depleted
             let fillColor = meta.color;
             if (ratio <= 0.25) {
                 fillColor = "#f87171";
@@ -526,20 +526,20 @@
             ctx.save();
 
             // Backing pill for sharp legibility over any terrain
-            const pad = 2;
-            ctx.fillStyle = "rgba(4, 8, 18, 0.9)";
+            const pad = 2.5;
+            ctx.fillStyle = "rgba(4, 8, 18, 0.92)";
             ctx.beginPath();
             ctx.roundRect
                 ? ctx.roundRect(x - pad, y - pad, barW + pad * 2, barH + pad * 2, 3)
                 : ctx.rect(x - pad, y - pad, barW + pad * 2, barH + pad * 2);
             ctx.fill();
 
-            ctx.strokeStyle = `rgba(${meta.rgb}, 0.72)`;
-            ctx.lineWidth = Math.max(1, 1 / dpr);
+            ctx.strokeStyle = `rgba(${meta.rgb}, 0.78)`;
+            ctx.lineWidth = Math.max(0.8, 1 / zoom);
             ctx.stroke();
 
             // Empty track
-            ctx.fillStyle = "rgba(30, 41, 59, 0.9)";
+            ctx.fillStyle = "rgba(30, 41, 59, 0.92)";
             ctx.fillRect(x, y, barW, barH);
 
             // Remaining fill
@@ -553,30 +553,30 @@
                 ctx.fillRect(x, y, fillW, Math.max(1, barH * 0.32));
             }
 
-            // Compact percentage readout directly above bar
-            ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+            // Compact remaining readout directly above bar
+            const fontSize = Math.max(9, Math.min(13, Math.round(11 / Math.max(0.75, zoom * 0.78))));
+            ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
             ctx.textAlign = "center";
             ctx.textBaseline = "bottom";
-            ctx.fillStyle = "rgba(241, 245, 249, 0.95)";
+            ctx.fillStyle = "rgba(241, 245, 249, 0.96)";
             ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
             ctx.shadowBlur = 4;
-            ctx.fillText(`${Math.ceil(node.amount)}/${node.maxAmount}`, cx, y - 3);
+            ctx.fillText(`${Math.ceil(node.amount)}/${node.maxAmount}`, cx, y - 4);
 
             ctx.restore();
         }
 
         function render(ctx, terrain, options = {}) {
-            const layout = terrain.getLayout();
-            const tileSize = layout.tileSize;
-            const dpr = layout.dpr || 1;
-            const baseBadgeR = Math.max(7, tileSize * 0.36);
+            const tileSize = terrain.worldTileSize;
+            const zoom = options.zoom || 1;
+            const baseBadgeR = Math.max(10, tileSize * 0.36);
             const iconR = baseBadgeR * 0.68;
 
-            // Pass 1: Deposit markers & color-coded icons
+            // Pass 1: Deposit markers & color-coded icons in world space
             for (let i = 0; i < nodes.length; i++) {
                 const node = nodes[i];
                 const meta = RESOURCE_META[node.type];
-                const rect = terrain.tileToScreen(node.col, node.row);
+                const rect = terrain.tileToWorld(node.col, node.row);
                 const cx = rect.x + rect.size * 0.5;
                 const cy = rect.y + rect.size * 0.5;
                 const isActive = node.activeMining;
@@ -602,7 +602,7 @@
                     ctx.fill();
 
                     ctx.strokeStyle = `rgba(${meta.rgb}, ${(0.85 - wave * 0.45).toFixed(3)})`;
-                    ctx.lineWidth = 1.6;
+                    ctx.lineWidth = Math.max(1.2, 1.8 / zoom);
                     ctx.beginPath();
                     ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
                     ctx.stroke();
@@ -621,7 +621,7 @@
                     : isActive
                       ? meta.colorLight
                       : `rgba(${meta.rgb}, 0.85)`;
-                ctx.lineWidth = isActive ? 2 : 1.35;
+                ctx.lineWidth = isActive ? Math.max(1.5, 2.1 / zoom) : Math.max(1, 1.4 / zoom);
                 ctx.stroke();
 
                 // Color-coded deposit vector icon
@@ -637,9 +637,9 @@
                     if (!node.activeMining) {
                         continue;
                     }
-                    const rect = terrain.tileToScreen(node.col, node.row);
+                    const rect = terrain.tileToWorld(node.col, node.row);
                     const cx = rect.x + rect.size * 0.5;
-                    drawDepletionBar(ctx, node, cx, rect.y, rect.size, dpr);
+                    drawDepletionBar(ctx, node, cx, rect.y, rect.size, zoom);
                 }
             }
         }

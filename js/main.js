@@ -15,6 +15,7 @@
     const {
         GAME_STATES,
         createStateManager,
+        createCamera,
         TERRAIN_TYPES,
         createTerrainGrid,
         RESOURCE_TYPES,
@@ -24,6 +25,9 @@
 
     if (!GAME_STATES || typeof createStateManager !== "function") {
         throw new Error("Lunar Factory: stateManager.js must load before main.js.");
+    }
+    if (typeof createCamera !== "function") {
+        throw new Error("Lunar Factory: camera.js must load before main.js.");
     }
     if (!TERRAIN_TYPES || typeof createTerrainGrid !== "function") {
         throw new Error("Lunar Factory: terrainGrid.js must load before main.js.");
@@ -62,6 +66,8 @@
         };
     }
 
+    const pressedKeys = new Set();
+
     const state = {
         ambientTime: 0,
         sessionTime: 0,
@@ -75,19 +81,25 @@
         pointerY: -1,
         pointerDown: false,
         hoveredTile: null,
+        hoveredWorld: null,
         miningNodeId: null,
         inventory: createEmptyInventory(),
     };
 
     const stateManager = createStateManager(GAME_STATES.TITLE);
-    const terrain = createTerrainGrid({ cols: 28, rows: 18, seed: 104729 });
+    const terrain = createTerrainGrid({ cols: 28, rows: 18, tileSize: 48, seed: 104729 });
+    const camera = createCamera({
+        worldWidth: terrain.worldWidth,
+        worldHeight: terrain.worldHeight,
+        worldTileSize: terrain.worldTileSize,
+        maxZoom: 3.2,
+        minZoomFactor: 0.85,
+        panSpeedPx: 560,
+        panMarginTiles: 1.5,
+    });
     const resources = createResourceManager();
     resources.generate(terrain);
 
-    /**
-     * Deterministic pseudo-random generator (Mulberry32).
-     * @param {number} seed
-     */
     function createRng(seed) {
         let a = seed >>> 0;
         return () => {
@@ -114,6 +126,7 @@
             stars[i] = {
                 x: rand(),
                 y: rand(),
+                depth,
                 radius: 0.45 + Math.pow(depth, 2) * 1.65,
                 baseAlpha: 0.2 + depth * 0.72,
                 twinkleSpeed: 0.6 + rand() * 1.8,
@@ -192,6 +205,7 @@
         viewport.centerY = height * 0.5;
         viewport.minDim = Math.min(width, height);
 
+        camera.setViewport(width, height);
         configureContext();
         updateHoveredTile();
         render();
@@ -205,14 +219,23 @@
         state.pointerDown = false;
     }
 
+    function stopCameraDrag() {
+        if (camera.endDrag()) {
+            canvas.classList.remove("is-panning");
+        }
+    }
+
     function updateHoveredTile() {
         if (stateManager.current !== GAME_STATES.PLAYING || state.pointerX < 0 || state.pointerY < 0) {
             state.hoveredTile = null;
+            state.hoveredWorld = null;
             return;
         }
-        state.hoveredTile = terrain.screenToTile(state.pointerX, state.pointerY);
 
-        if (state.pointerDown) {
+        state.hoveredWorld = camera.screenToWorld(state.pointerX, state.pointerY);
+        state.hoveredTile = camera.screenToTile(state.pointerX, state.pointerY, terrain);
+
+        if (state.pointerDown && !camera.isDragging) {
             const hoveredNode = state.hoveredTile
                 ? resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row)
                 : null;
@@ -229,21 +252,35 @@
         }
     }
 
+    function readPanInput() {
+        let x = 0;
+        let y = 0;
+        if (pressedKeys.has("w") || pressedKeys.has("arrowup")) y -= 1;
+        if (pressedKeys.has("s") || pressedKeys.has("arrowdown")) y += 1;
+        if (pressedKeys.has("a") || pressedKeys.has("arrowleft")) x -= 1;
+        if (pressedKeys.has("d") || pressedKeys.has("arrowright")) x += 1;
+        return { x, y };
+    }
+
     function regenerateTerrain() {
         stopPointerMining();
         const nextSeed = (terrain.seed + 7919 + Math.floor(Math.random() * 100000)) >>> 0;
         terrain.regenerate(nextSeed);
         resources.generate(terrain);
+        camera.reset();
         updateHoveredTile();
         render();
     }
 
     function resetSession() {
         stopPointerMining();
+        stopCameraDrag();
+        pressedKeys.clear();
         resources.stopAllMining();
         state.sessionTime = 0;
         state.inventory = createEmptyInventory();
         resources.generate(terrain);
+        camera.reset();
     }
 
     function syncOverlayUI(activeState) {
@@ -276,15 +313,29 @@
         }
     }
 
+    function drawWorld(renderCtx, options = {}) {
+        renderCtx.save();
+        camera.applyTransform(renderCtx);
+        terrain.render(renderCtx, viewport.dpr, camera.zoom, {
+            hoveredTile: options.hoveredTile || null,
+            pulse: options.pulse || 1,
+        });
+        resources.render(renderCtx, terrain, {
+            zoom: camera.zoom,
+            hideBars: Boolean(options.hideBars),
+        });
+        renderCtx.restore();
+    }
+
     function registerGameStates() {
         stateManager.registerHandler(GAME_STATES.TITLE, {
             onEnter: () => {
                 resetSession();
                 state.hoveredTile = null;
+                state.hoveredWorld = null;
             },
             render: (renderCtx) => {
-                terrain.render(renderCtx, viewport);
-                resources.render(renderCtx, terrain, { hideBars: true });
+                drawWorld(renderCtx, { hideBars: true });
             },
         });
 
@@ -297,12 +348,20 @@
             },
             onExit: () => {
                 stopPointerMining();
+                stopCameraDrag();
+                pressedKeys.clear();
             },
             update: (dt) => {
                 state.sessionTime += dt;
+
+                const pan = readPanInput();
+                if (pan.x !== 0 || pan.y !== 0) {
+                    camera.updatePanInput(pan.x, pan.y, dt);
+                    updateHoveredTile();
+                }
+
                 resources.update(dt);
 
-                // Active pointer hold-to-mine loop for testing node depletion & progress bars
                 if (state.miningNodeId !== null) {
                     const node = resources.getNodeById(state.miningNodeId);
                     if (node && !node.depleted) {
@@ -321,29 +380,26 @@
             },
             render: (renderCtx) => {
                 const pulse = 0.85 + 0.15 * Math.sin(state.sessionTime * 5);
-                terrain.render(renderCtx, viewport, {
+                drawWorld(renderCtx, {
                     hoveredTile: state.hoveredTile,
                     pulse,
                 });
-                resources.render(renderCtx, terrain);
                 drawPlayingHud(renderCtx);
             },
         });
 
         stateManager.registerHandler(GAME_STATES.PAUSED, {
             render: (renderCtx) => {
-                terrain.render(renderCtx, viewport, {
+                drawWorld(renderCtx, {
                     hoveredTile: state.hoveredTile,
                     pulse: 0.45,
                 });
-                resources.render(renderCtx, terrain);
             },
         });
 
         stateManager.registerHandler(GAME_STATES.GAMEOVER, {
             render: (renderCtx) => {
-                terrain.render(renderCtx, viewport);
-                resources.render(renderCtx, terrain, { hideBars: true });
+                drawWorld(renderCtx, { hideBars: true });
             },
         });
 
@@ -378,15 +434,23 @@
     function drawStarfield(time) {
         const { width, height } = viewport;
         const stars = state.stars;
+        const offsetX = camera.x - terrain.worldWidth * 0.5;
+        const offsetY = camera.y - terrain.worldHeight * 0.5;
 
         for (let i = 0; i < stars.length; i++) {
             const star = stars[i];
+            const parallax = 0.04 + star.depth * 0.1;
+            const rawX = (star.x * width - offsetX * parallax) % width;
+            const rawY = (star.y * height - offsetY * parallax) % height;
+            const sx = rawX < 0 ? rawX + width : rawX;
+            const sy = rawY < 0 ? rawY + height : rawY;
+
             const twinkle = 0.72 + 0.28 * Math.sin(time * star.twinkleSpeed + star.twinklePhase);
             const alpha = star.baseAlpha * twinkle;
 
             ctx.fillStyle = `rgba(${star.rgb}, ${alpha.toFixed(3)})`;
             ctx.beginPath();
-            ctx.arc(star.x * width, star.y * height, star.radius, 0, Math.PI * 2);
+            ctx.arc(sx, sy, star.radius, 0, Math.PI * 2);
             ctx.fill();
         }
     }
@@ -399,9 +463,12 @@
         renderCtx.textAlign = "left";
         renderCtx.font = "600 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
         renderCtx.fillStyle = "rgba(219, 234, 254, 0.94)";
-        renderCtx.fillText(`MISSION ${formatClock(state.sessionTime)}  |  SEED ${terrain.seed}`, pad, pad);
+        renderCtx.fillText(
+            `MISSION ${formatClock(state.sessionTime)}  |  SEED ${terrain.seed}  |  ZOOM ${Math.round(camera.zoom * 100)}%`,
+            pad,
+            pad
+        );
 
-        // Color-coded mined resource inventory summary
         let cursorX = pad;
         const rowY = pad + 20;
         renderCtx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -419,17 +486,23 @@
             const text = `${meta.shortLabel} ${mined}`;
             renderCtx.fillStyle = "rgba(226, 232, 240, 0.9)";
             renderCtx.fillText(text, cursorX + 12, rowY);
-            cursorX += renderCtx.measureText(text).width + 26;
+            cursorX += renderCtx.measureText(text).width + 22;
         }
 
         renderCtx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
         renderCtx.fillStyle = "rgba(125, 211, 252, 0.68)";
-        renderCtx.fillText("HOLD CLICK DEPOSIT: MINE  |  M: NEW MAP  P: PAUSE  G: END", cursorX, rowY);
+        renderCtx.fillText(
+            "WASD/MMB: PAN  |  WHEEL: ZOOM  |  C: RESET VIEW  |  LMB: MINE",
+            cursorX,
+            rowY
+        );
 
-        // Bottom-right hovered tile / resource node inspector
-        if (state.hoveredTile) {
+        // Bottom-right hovered world + tile / resource node inspector
+        if (state.hoveredTile && state.hoveredWorld) {
             const colStr = String(state.hoveredTile.col).padStart(2, "0");
             const rowStr = String(state.hoveredTile.row).padStart(2, "0");
+            const wx = Math.round(state.hoveredWorld.x);
+            const wy = Math.round(state.hoveredWorld.y);
             const node = resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row);
 
             renderCtx.textAlign = "right";
@@ -445,7 +518,7 @@
                     ? "rgba(148, 163, 184, 0.85)"
                     : rMeta.color;
                 renderCtx.fillText(
-                    `TILE [${colStr}, ${rowStr}]  ${rMeta.label}  //  ${status}`,
+                    `W(${wx},${wy})  TILE [${colStr},${rowStr}]  ${rMeta.label}  //  ${status}`,
                     viewport.width - pad,
                     viewport.height - pad
                 );
@@ -453,7 +526,7 @@
                 const tMeta = terrain.getMeta(state.hoveredTile.type);
                 renderCtx.fillStyle = `rgba(${tMeta.accentRgb}, 0.95)`;
                 renderCtx.fillText(
-                    `TILE [${colStr}, ${rowStr}]  ${tMeta.label}  //  ${tMeta.status}`,
+                    `W(${wx},${wy})  TILE [${colStr},${rowStr}]  ${tMeta.label}  //  ${tMeta.status}`,
                     viewport.width - pad,
                     viewport.height - pad
                 );
@@ -467,6 +540,8 @@
         const { width, height, dpr } = viewport;
         const pad = 16;
         const fpsLabel = state.fps > 0 ? `${Math.round(state.fps)} FPS` : "-- FPS";
+        const camX = Math.round(camera.x);
+        const camY = Math.round(camera.y);
 
         ctx.save();
         ctx.textBaseline = "bottom";
@@ -474,7 +549,7 @@
         ctx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
         ctx.fillStyle = "rgba(148, 163, 184, 0.72)";
         ctx.fillText(
-            `STATE ${stateManager.current}  |  ${fpsLabel}  |  ${resources.nodes.length} NODES  |  ${width}x${height} CSS  |  DPR ${dpr.toFixed(2)}`,
+            `STATE ${stateManager.current}  |  ${fpsLabel}  |  CAM (${camX},${camY}) @ ${camera.zoom.toFixed(2)}x  |  ${width}x${height} CSS  |  DPR ${dpr.toFixed(2)}`,
             pad,
             height - pad
         );
@@ -555,18 +630,47 @@
             case "regen-map":
                 regenerateTerrain();
                 break;
+            case "reset-camera":
+                camera.reset();
+                updateHoveredTile();
+                render();
+                break;
             default:
                 break;
         }
     }
 
     function handlePointerDown(event) {
-        if (event.button !== 0 || stateManager.current !== GAME_STATES.PLAYING) {
+        if (stateManager.current !== GAME_STATES.PLAYING) {
             return;
         }
+
         const rect = canvas.getBoundingClientRect();
-        state.pointerX = event.clientX - rect.left;
-        state.pointerY = event.clientY - rect.top;
+        const sx = event.clientX - rect.left;
+        const sy = event.clientY - rect.top;
+        state.pointerX = sx;
+        state.pointerY = sy;
+
+        // Middle-mouse button initiates clamped camera drag
+        if (event.button === 1) {
+            event.preventDefault();
+            stopPointerMining();
+            camera.beginDrag(event.pointerId, sx, sy);
+            canvas.classList.add("is-panning");
+            if (canvas.setPointerCapture) {
+                try {
+                    canvas.setPointerCapture(event.pointerId);
+                } catch (_) {
+                    // Ignore capture errors on synthetic events
+                }
+            }
+            return;
+        }
+
+        if (event.button !== 0) {
+            return;
+        }
+
         state.pointerDown = true;
         updateHoveredTile();
 
@@ -580,29 +684,84 @@
 
     function handlePointerMove(event) {
         const rect = canvas.getBoundingClientRect();
-        state.pointerX = event.clientX - rect.left;
-        state.pointerY = event.clientY - rect.top;
+        const sx = event.clientX - rect.left;
+        const sy = event.clientY - rect.top;
+        state.pointerX = sx;
+        state.pointerY = sy;
+
+        if (camera.isDragging) {
+            camera.updateDrag(event.pointerId, sx, sy);
+        }
+
         updateHoveredTile();
     }
 
-    function handlePointerUp() {
+    function handlePointerUp(event) {
+        if (camera.endDrag(event.pointerId)) {
+            canvas.classList.remove("is-panning");
+            if (canvas.releasePointerCapture) {
+                try {
+                    canvas.releasePointerCapture(event.pointerId);
+                } catch (_) {
+                    // Ignore release errors if not captured
+                }
+            }
+        }
         stopPointerMining();
     }
 
     function handlePointerLeave() {
-        state.pointerX = -1;
-        state.pointerY = -1;
-        state.hoveredTile = null;
-        stopPointerMining();
+        if (!camera.isDragging) {
+            state.pointerX = -1;
+            state.pointerY = -1;
+            state.hoveredTile = null;
+            state.hoveredWorld = null;
+            stopPointerMining();
+        }
+    }
+
+    function handleWheel(event) {
+        if (stateManager.current !== GAME_STATES.PLAYING) {
+            return;
+        }
+        event.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const sx = event.clientX - rect.left;
+        const sy = event.clientY - rect.top;
+        state.pointerX = sx;
+        state.pointerY = sy;
+
+        if (camera.handleWheel(sx, sy, event.deltaY, event.deltaMode)) {
+            updateHoveredTile();
+        }
+    }
+
+    function isPanKey(key) {
+        return (
+            key === "w" ||
+            key === "a" ||
+            key === "s" ||
+            key === "d" ||
+            key === "arrowup" ||
+            key === "arrowdown" ||
+            key === "arrowleft" ||
+            key === "arrowright"
+        );
     }
 
     function handleKeyDown(event) {
-        if (event.repeat) {
+        const key = event.key.toLowerCase();
+        const current = stateManager.current;
+
+        if (current === GAME_STATES.PLAYING && isPanKey(key)) {
+            event.preventDefault();
+            pressedKeys.add(key);
             return;
         }
 
-        const key = event.key.toLowerCase();
-        const current = stateManager.current;
+        if (event.repeat) {
+            return;
+        }
 
         if (current === GAME_STATES.TITLE) {
             if (key === "enter" || key === " ") {
@@ -622,6 +781,10 @@
             } else if (key === "m") {
                 event.preventDefault();
                 regenerateTerrain();
+            } else if (key === "c") {
+                event.preventDefault();
+                camera.reset();
+                updateHoveredTile();
             }
             return;
         }
@@ -648,6 +811,10 @@
         }
     }
 
+    function handleKeyUp(event) {
+        pressedKeys.delete(event.key.toLowerCase());
+    }
+
     function bindEvents() {
         document.querySelectorAll("[data-action]").forEach((button) => {
             button.addEventListener("click", () => {
@@ -657,11 +824,24 @@
         });
 
         canvas.addEventListener("pointerdown", handlePointerDown);
+        canvas.addEventListener("auxclick", (event) => {
+            if (event.button === 1) {
+                event.preventDefault();
+            }
+        });
         canvas.addEventListener("pointermove", handlePointerMove, { passive: true });
         window.addEventListener("pointerup", handlePointerUp, { passive: true });
         window.addEventListener("pointercancel", handlePointerUp, { passive: true });
         canvas.addEventListener("pointerleave", handlePointerLeave, { passive: true });
+        canvas.addEventListener("wheel", handleWheel, { passive: false });
+
         window.addEventListener("keydown", handleKeyDown);
+        window.addEventListener("keyup", handleKeyUp);
+        window.addEventListener("blur", () => {
+            pressedKeys.clear();
+            stopCameraDrag();
+            stopPointerMining();
+        });
 
         if (typeof ResizeObserver === "function" && canvas.parentElement) {
             const observer = new ResizeObserver(() => resizeCanvas());
@@ -677,6 +857,8 @@
 
         document.addEventListener("visibilitychange", () => {
             if (document.hidden) {
+                pressedKeys.clear();
+                stopCameraDrag();
                 stopPointerMining();
             } else {
                 state.lastTimestamp = performance.now();
@@ -697,6 +879,7 @@
         TERRAIN_TYPES,
         RESOURCE_TYPES,
         stateManager,
+        camera,
         terrain,
         resources,
         get inventory() {
@@ -707,6 +890,7 @@
         resume: () => stateManager.transition(GAME_STATES.PLAYING),
         gameOver: () => stateManager.transition(GAME_STATES.GAMEOVER),
         returnToTitle: () => stateManager.transition(GAME_STATES.TITLE),
+        resetCamera: () => camera.reset(),
         regenerateTerrain,
         startLoop,
         stopLoop,
