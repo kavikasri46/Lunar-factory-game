@@ -744,6 +744,9 @@
                     this.targetPos = { x: tx, y: ty };
 
                     if (pathfinder && this.path.length === 0) {
+                        const pfOpts = buildings
+                            ? { isBuildingBlocked: (c, r) => buildings.isTileOccupied(c, r) }
+                            : {};
                         this.setPath(
                             pathfinder.findWorldPath(
                                 this.position.x,
@@ -751,7 +754,8 @@
                                 node.col,
                                 node.row,
                                 terrain,
-                                depot
+                                depot,
+                                pfOpts
                             )
                         );
                     }
@@ -853,11 +857,11 @@
                         }
 
                         if (this.isCargoFull) {
-                            this.commandReturn(depot, "Cargo full — returning", resources, terrain, pathfinder);
+                            this.commandReturn(depot, "Cargo full — returning", resources, terrain, pathfinder, buildings);
                         } else if (result.depleted) {
-                            this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder);
+                            this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder, buildings);
                         } else if (this.isLowBattery) {
-                            this.commandReturn(depot, "Low battery — returning", resources, terrain, pathfinder);
+                            this.commandReturn(depot, "Low battery — returning", resources, terrain, pathfinder, buildings);
                         }
                     }
                     break;
@@ -872,6 +876,9 @@
                     if (pathfinder && this.path.length === 0) {
                         const goalCol = Math.floor(depot.x / terrain.worldTileSize);
                         const goalRow = Math.floor(depot.y / terrain.worldTileSize);
+                        const pfOpts = buildings
+                            ? { isBuildingBlocked: (c, r) => buildings.isTileOccupied(c, r) }
+                            : {};
                         this.setPath(
                             pathfinder.findWorldPath(
                                 this.position.x,
@@ -879,7 +886,8 @@
                                 goalCol,
                                 goalRow,
                                 terrain,
-                                depot
+                                depot,
+                                pfOpts
                             )
                         );
                     }

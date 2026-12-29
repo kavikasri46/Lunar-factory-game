@@ -25,6 +25,9 @@
         createInventory,
         createCommandDepot,
         createPowerGrid,
+        BUILDING_TYPES,
+        BUILDING_CONFIG,
+        createBuildingManager,
         createPathfinder,
         resolveRobotCollisions,
         createParticleSystem,
@@ -52,6 +55,9 @@
     if (typeof createPowerGrid !== "function") {
         throw new Error("Lunar Factory: powerGrid.js must load before main.js.");
     }
+    if (!BUILDING_TYPES || typeof createBuildingManager !== "function") {
+        throw new Error("Lunar Factory: buildings.js must load before main.js.");
+    }
     if (typeof createPathfinder !== "function" || typeof resolveRobotCollisions !== "function") {
         throw new Error("Lunar Factory: pathfinding.js must load before main.js.");
     }
@@ -72,7 +78,10 @@
         pwrNet: document.getElementById("pwr-net"),
         pwrBatFill: document.getElementById("pwr-bat-fill"),
         pwrBatPct: document.getElementById("pwr-bat-pct"),
+        dayPhaseBadge: document.getElementById("day-phase-badge"),
         brownoutBadge: document.getElementById("brownout-badge"),
+        buildToolbar: document.getElementById("build-toolbar"),
+        buildButtons: Array.from(document.querySelectorAll("[data-build]")),
         eclipseBtn: document.querySelector('[data-action="toggle-eclipse"]'),
         hudMeta: document.getElementById("hud-meta"),
         invValues: {
@@ -128,6 +137,7 @@
         hoveredWorld: null,
         hoveredRobotId: null,
         selectedRobotId: null,
+        selectedBuildType: null,
         miningNodeId: null,
         manualSparkTimer: 0,
     };
@@ -157,6 +167,7 @@
     });
     powerGrid.registerSource("depot-solar", 24, "Depot Solar Array", true);
     powerGrid.registerConsumer("depot-core", 12, "Command Depot Core");
+    const buildings = createBuildingManager();
     const pathfinder = createPathfinder();
     const particles = createParticleSystem({ maxParticles: 420 });
     const tireTracks = createTireTrackSystem({ maxMarks: 1000, fadeDuration: 22 });
@@ -254,6 +265,11 @@
         if (ui.brownoutBadge) {
             ui.brownoutBadge.classList.toggle("hidden", !snap.isBrownout);
         }
+        if (ui.dayPhaseBadge) {
+            ui.dayPhaseBadge.textContent = snap.dayPhase;
+            ui.dayPhaseBadge.classList.toggle("is-dusk", snap.dayPhase === "DUSK");
+            ui.dayPhaseBadge.classList.toggle("is-night", snap.dayPhase === "NIGHT");
+        }
         if (ui.brownoutVignette) {
             ui.brownoutVignette.classList.toggle(
                 "hidden",
@@ -261,8 +277,20 @@
             );
         }
         if (ui.eclipseBtn) {
-            ui.eclipseBtn.textContent = snap.isEclipseOverride ? "Restore Sun" : "Eclipse";
+            ui.eclipseBtn.textContent = snap.isEclipseOverride ? "Daylight" : "Night";
         }
+    }
+
+    function setBuildMode(type) {
+        state.selectedBuildType = type && BUILDING_CONFIG[type] ? type : null;
+        if (state.selectedBuildType) {
+            stopPointerMining();
+        }
+        for (let i = 0; i < ui.buildButtons.length; i++) {
+            const btn = ui.buildButtons[i];
+            btn.classList.toggle("is-active", btn.getAttribute("data-build") === state.selectedBuildType);
+        }
+        syncHudMeta();
     }
 
     function toggleEclipse() {
@@ -270,8 +298,8 @@
             powerGrid.setSunlightOverride(null);
             powerGrid.setForcedLoad(0);
         } else {
-            powerGrid.setSunlightOverride(0.08);
-            powerGrid.setForcedLoad(10);
+            powerGrid.setSunlightOverride(0);
+            powerGrid.setForcedLoad(6);
         }
         syncPowerHud();
     }
@@ -456,12 +484,15 @@
 
     function regenerateTerrain() {
         stopPointerMining();
+        setBuildMode(null);
         const nextSeed = (terrain.seed + 7919 + Math.floor(Math.random() * 100000)) >>> 0;
         terrain.regenerate(nextSeed);
+        buildings.clear(powerGrid);
         resources.generate(terrain);
         spawnStarterRobots();
         camera.reset();
         updateHoveredTile();
+        syncPowerHud();
         syncHudMeta();
         render();
     }
@@ -469,8 +500,10 @@
     function resetSession() {
         stopPointerMining();
         stopCameraDrag();
+        setBuildMode(null);
         pressedKeys.clear();
         resources.stopAllMining();
+        buildings.clear(powerGrid);
         state.sessionTime = 0;
         inventory.reset(INITIAL_INVENTORY);
         powerGrid.reset(86);
@@ -497,6 +530,9 @@
         if (ui.playingControls) {
             ui.playingControls.classList.toggle("hidden", !isPlaying);
         }
+        if (ui.buildToolbar) {
+            ui.buildToolbar.classList.toggle("hidden", !isPlaying);
+        }
         if (ui.panelPaused) {
             ui.panelPaused.classList.toggle("hidden", !isPaused);
         }
@@ -520,7 +556,7 @@
         renderCtx.save();
         camera.applyTransform(renderCtx);
         terrain.render(renderCtx, viewport.dpr, camera.zoom, {
-            hoveredTile: options.hoveredTile || null,
+            hoveredTile: state.selectedBuildType ? null : options.hoveredTile || null,
             pulse: options.pulse || 1,
         });
         tireTracks.render(renderCtx);
@@ -529,6 +565,7 @@
             brownout: powerGrid.isBrownout,
             hideLabel: Boolean(options.hideLabel),
         });
+        buildings.render(renderCtx, terrain, depot, powerGrid, camera.zoom);
         resources.render(renderCtx, terrain, {
             zoom: camera.zoom,
             hideBars: Boolean(options.hideBars),
@@ -542,7 +579,34 @@
                 hovered: robot.id === state.hoveredRobotId,
             });
         }
+
+        // Subtle lunar dusk/night darkness overlay across the map
+        const nightFactor = Math.max(0, 1 - powerGrid.sunlight);
+        if (nightFactor > 0.02) {
+            const darknessAlpha = nightFactor * 0.56;
+            renderCtx.fillStyle = `rgba(3, 6, 18, ${darknessAlpha.toFixed(3)})`;
+            renderCtx.fillRect(0, 0, terrain.worldWidth, terrain.worldHeight);
+        }
+
+        // Luminous elements stay bright & glowing above the night veil
+        buildings.renderGlowLayer(renderCtx, terrain, powerGrid);
+        for (let i = 0; i < robots.length; i++) {
+            robots[i].renderHeadingGlow(renderCtx);
+        }
         particles.render(renderCtx, camera.zoom);
+
+        // Placement ghost preview when building Solar Panels / Battery Banks
+        if (state.selectedBuildType && state.hoveredTile) {
+            buildings.renderGhost(
+                renderCtx,
+                state.selectedBuildType,
+                state.hoveredTile.col,
+                state.hoveredTile.row,
+                { terrain, depot, resources, inventory, powerGrid },
+                camera.zoom
+            );
+        }
+
         renderCtx.restore();
     }
 
@@ -586,6 +650,7 @@
                 }
 
                 depot.update(dt);
+                buildings.update(dt);
                 resources.update(dt);
                 tireTracks.update(dt);
                 particles.update(dt);
@@ -604,11 +669,12 @@
                     robots,
                     particles,
                     powerGrid,
+                    buildings,
                 };
                 for (let i = 0; i < robots.length; i++) {
                     robots[i].update(dt, robotContext);
                 }
-                resolveRobotCollisions(robots, terrain, depot);
+                resolveRobotCollisions(robots, terrain, depot, buildings);
 
                 if (state.miningNodeId !== null) {
                     const node = resources.getNodeById(state.miningNodeId);
@@ -766,7 +832,39 @@
         const wy = Math.round(state.hoveredWorld.y);
         const node = resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row);
 
-        if (depot.isOccupiedTile(state.hoveredTile.col, state.hoveredTile.row)) {
+        if (state.selectedBuildType && state.hoveredTile) {
+            const cfg = BUILDING_CONFIG[state.selectedBuildType];
+            const check = buildings.canPlace(
+                state.selectedBuildType,
+                state.hoveredTile.col,
+                state.hoveredTile.row,
+                { terrain, depot, resources, inventory }
+            );
+            renderCtx.fillStyle = check.valid ? "#34d399" : "#f87171";
+            renderCtx.fillText(
+                `BUILD ${cfg.label.toUpperCase()} (${cfg.cost.metal} MTL)  //  ${check.reason.toUpperCase()}`,
+                viewport.width - pad,
+                viewport.height - pad
+            );
+            renderCtx.restore();
+            return;
+        }
+
+        const hoveredBuilding = state.hoveredTile
+            ? buildings.getBuildingAt(state.hoveredTile.col, state.hoveredTile.row)
+            : null;
+        if (hoveredBuilding) {
+            const cfg = BUILDING_CONFIG[hoveredBuilding.type];
+            const info = cfg.solarOutput > 0
+                ? `${powerGrid.isNight ? "OFFLINE (NIGHT)" : `+${(cfg.solarOutput * powerGrid.sunlight).toFixed(1)} kW`}`
+                : `+${cfg.batteryBonus} kWh BUFFER (${Math.round(powerGrid.batteryRatio * 100)}%)`;
+            renderCtx.fillStyle = cfg.color;
+            renderCtx.fillText(
+                `TILE [${colStr},${rowStr}]  ${cfg.label.toUpperCase()}  //  ${info}`,
+                viewport.width - pad,
+                viewport.height - pad
+            );
+        } else if (depot.isOccupiedTile(state.hoveredTile.col, state.hoveredTile.row)) {
             renderCtx.fillStyle = "#fbbf24";
             renderCtx.fillText(
                 `W(${wx},${wy})  TILE [${colStr},${rowStr}]  COMMAND DEPOT  //  UNLOAD R=${depot.unloadRadiusTiles.toFixed(1)}t`,
@@ -918,6 +1016,9 @@
             case "toggle-eclipse":
                 toggleEclipse();
                 break;
+            case "cancel-build":
+                setBuildMode(null);
+                break;
             default:
                 break;
         }
@@ -949,7 +1050,34 @@
             return;
         }
 
+        if (event.button === 2 && state.selectedBuildType) {
+            event.preventDefault();
+            setBuildMode(null);
+            return;
+        }
+
         if (event.button !== 0) {
+            return;
+        }
+
+        // Build placement takes priority when a structure is selected
+        if (state.selectedBuildType) {
+            const tile = camera.screenToTile(sx, sy, terrain);
+            if (tile) {
+                const res = buildings.place(state.selectedBuildType, tile.col, tile.row, {
+                    terrain,
+                    depot,
+                    resources,
+                    inventory,
+                    powerGrid,
+                    particles,
+                });
+                if (res.placed) {
+                    syncInventoryHud();
+                    syncPowerHud();
+                    syncHudMeta();
+                }
+            }
             return;
         }
 
@@ -1065,7 +1193,24 @@
         }
 
         if (current === GAME_STATES.PLAYING) {
-            if (key === "p" || key === "escape") {
+            if (key === "1") {
+                event.preventDefault();
+                setBuildMode(
+                    state.selectedBuildType === BUILDING_TYPES.SOLAR_PANEL
+                        ? null
+                        : BUILDING_TYPES.SOLAR_PANEL
+                );
+            } else if (key === "2") {
+                event.preventDefault();
+                setBuildMode(
+                    state.selectedBuildType === BUILDING_TYPES.BATTERY_BANK
+                        ? null
+                        : BUILDING_TYPES.BATTERY_BANK
+                );
+            } else if (key === "escape" && state.selectedBuildType) {
+                event.preventDefault();
+                setBuildMode(null);
+            } else if (key === "p" || key === "escape") {
                 event.preventDefault();
                 stateManager.transition(GAME_STATES.PAUSED);
             } else if (key === "g") {
@@ -1121,6 +1266,21 @@
                 handleAction(button.getAttribute("data-action"));
                 button.blur();
             });
+        });
+
+        ui.buildButtons.forEach((button) => {
+            button.addEventListener("click", () => {
+                const type = button.getAttribute("data-build");
+                setBuildMode(state.selectedBuildType === type ? null : type);
+                button.blur();
+            });
+        });
+
+        canvas.addEventListener("contextmenu", (event) => {
+            if (state.selectedBuildType) {
+                event.preventDefault();
+                setBuildMode(null);
+            }
         });
 
         canvas.addEventListener("pointerdown", handlePointerDown);
@@ -1181,6 +1341,7 @@
         TERRAIN_TYPES,
         RESOURCE_TYPES,
         INVENTORY_KEYS,
+        BUILDING_TYPES,
         ROBOT_STATES,
         ROBOT_ROLES,
         Robot,
@@ -1190,6 +1351,7 @@
         resources,
         depot,
         powerGrid,
+        buildings,
         inventory,
         pathfinder,
         particles,
