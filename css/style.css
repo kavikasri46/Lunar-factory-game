@@ -1,0 +1,61 @@
+/* ============================================================================
+   Lunar Factory Game — Phase 1: Base Layout & Crisp Canvas Styling
+   ============================================================================ */
+
+:root {
+  --space-bg-core: #0d1220;
+  --space-bg-mid: #080b14;
+  --space-bg-edge: #03050a;
+  --frame-border: rgba(148, 179, 219, 0.16);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--space-bg-edge);
+  color: #d6e2f0;
+  font-family: "Courier New", Courier, monospace;
+  -webkit-font-smoothing: none;
+  user-select: none;
+}
+
+/* Full-viewport centered container with dark-space backdrop */
+#game-container {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    var(--space-bg-core) 0%,
+    var(--space-bg-mid) 55%,
+    var(--space-bg-edge) 100%
+  );
+}
+
+/* Full-viewport canvas with crisp pixel rendering */
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  background: transparent;
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
