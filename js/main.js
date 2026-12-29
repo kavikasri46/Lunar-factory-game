@@ -31,6 +31,7 @@
         createPathfinder,
         resolveRobotCollisions,
         createParticleSystem,
+        createHazardManager,
         ROBOT_STATES,
         ROBOT_ROLES,
         createTireTrackSystem,
@@ -63,6 +64,9 @@
     }
     if (typeof createParticleSystem !== "function") {
         throw new Error("Lunar Factory: particles.js must load before main.js.");
+    }
+    if (typeof createHazardManager !== "function") {
+        throw new Error("Lunar Factory: hazards.js must load before main.js.");
     }
     if (!ROBOT_STATES || !ROBOT_ROLES || typeof Robot !== "function" || typeof createTireTrackSystem !== "function") {
         throw new Error("Lunar Factory: robot.js must load before main.js.");
@@ -170,6 +174,13 @@
     const buildings = createBuildingManager();
     const pathfinder = createPathfinder();
     const particles = createParticleSystem({ maxParticles: 420 });
+    const hazards = createHazardManager({
+        minInterval: 14,
+        maxInterval: 22,
+        initialDelay: 10,
+        warningDuration: 2.2,
+        blastRadius: 48,
+    });
     const tireTracks = createTireTrackSystem({ maxMarks: 1000, fadeDuration: 22 });
 
     /** @type {Array<Robot>} */
@@ -555,6 +566,7 @@
         const nextSeed = (terrain.seed + 7919 + Math.floor(Math.random() * 100000)) >>> 0;
         terrain.regenerate(nextSeed);
         buildings.clear(powerGrid);
+        hazards.clear();
         resources.generate(terrain);
         spawnStarterRobots();
         camera.reset();
@@ -571,6 +583,7 @@
         pressedKeys.clear();
         resources.stopAllMining();
         buildings.clear(powerGrid);
+        hazards.clear();
         state.sessionTime = 0;
         inventory.reset(INITIAL_INVENTORY);
         powerGrid.reset(86);
@@ -680,13 +693,16 @@
     }
 
     function drawWorld(renderCtx, options = {}) {
+        const shake = hazards.getShakeOffset();
         renderCtx.save();
+        renderCtx.translate(shake.x, shake.y);
         camera.applyTransform(renderCtx);
         terrain.render(renderCtx, viewport.dpr, camera.zoom, {
             hoveredTile: state.selectedBuildType ? null : options.hoveredTile || null,
             pulse: options.pulse || 1,
         });
         tireTracks.render(renderCtx);
+        hazards.renderGround(renderCtx);
         depot.render(renderCtx, {
             zoom: camera.zoom,
             brownout: powerGrid.isBrownout,
@@ -720,6 +736,7 @@
             robots[i].renderHeadingGlow(renderCtx, camera.zoom);
         }
         particles.render(renderCtx, camera.zoom);
+        hazards.renderTelegraphs(renderCtx, camera.zoom);
 
         // Placement ghost preview when building structures
         if (state.selectedBuildType && state.hoveredTile) {
@@ -780,6 +797,16 @@
                 resources.update(dt);
                 tireTracks.update(dt);
                 particles.update(dt);
+                hazards.update(dt, {
+                    terrain,
+                    depot,
+                    buildings,
+                    robots,
+                    particles,
+                    resources,
+                    powerGrid,
+                    inventory,
+                });
 
                 const chargingCount = robots.filter((r) => r.state === ROBOT_STATES.CHARGING).length;
                 powerGrid.setChargingDemand(chargingCount * 10);
@@ -1178,6 +1205,9 @@
             case "clean-all":
                 cleanAllEquipment();
                 break;
+            case "trigger-meteor":
+                hazards.triggerStrike(terrain, { depot, buildings });
+                break;
             case "cancel-build":
                 setBuildMode(null);
                 break;
@@ -1448,6 +1478,9 @@
             } else if (key === "k") {
                 event.preventDefault();
                 cleanAllEquipment();
+            } else if (key === "f") {
+                event.preventDefault();
+                hazards.triggerStrike(terrain, { depot, buildings });
             }
             return;
         }
@@ -1586,6 +1619,7 @@
         inventory,
         pathfinder,
         particles,
+        hazards,
         tireTracks,
         get robots() {
             return robots;

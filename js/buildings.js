@@ -286,6 +286,8 @@
                 cycleTimer: 0,
                 cycleProgress: 0,
                 active: false,
+                maxHealth: 100,
+                health: 100,
                 dust: 0,
                 efficiency: 1,
                 inputBuffer: 0,
@@ -477,6 +479,49 @@
             pickupJobs.sort((a, b) => b.priority - a.priority);
             supplyJobs.sort((a, b) => b.priority - a.priority);
             return { pickupJobs, supplyJobs };
+        }
+
+        function damageBuilding(buildingOrId, amount, context = {}) {
+            const b = typeof buildingOrId === "number" ? getBuildingById(buildingOrId) : buildingOrId;
+            if (!b || amount <= 0) {
+                return { damaged: false, destroyed: false };
+            }
+            b.health = Math.max(0, b.health - amount);
+            rings.push({
+                x: b.x,
+                y: b.y,
+                age: 0,
+                maxAge: 0.35,
+                color: "248, 113, 113",
+            });
+            if (b.health <= 0) {
+                removeAt(b.col, b.row, {
+                    powerGrid: context.powerGrid,
+                    particles: context.particles,
+                    inventory: null, // structural destruction yields no salvage refund
+                });
+                return { damaged: true, destroyed: true };
+            }
+            return { damaged: true, destroyed: false, health: b.health };
+        }
+
+        function repairBuilding(buildingOrId, particles = null) {
+            const b = typeof buildingOrId === "number" ? getBuildingById(buildingOrId) : buildingOrId;
+            if (!b || b.health >= b.maxHealth) {
+                return false;
+            }
+            b.health = b.maxHealth;
+            if (particles) {
+                particles.spawnUnloadBurst(b.x, b.y, "#2dd4bf", 8);
+            }
+            rings.push({
+                x: b.x,
+                y: b.y,
+                age: 0,
+                maxAge: 0.4,
+                color: "45, 212, 191",
+            });
+            return true;
         }
 
         function cleanBuilding(buildingOrId, context = {}) {
@@ -988,6 +1033,19 @@
                     false
                 );
                 drawFactoryBuffers(ctx, b, tileSize, BUILDING_CONFIG[b.type]);
+
+                // Compact structural damage HP bar when damaged by micrometeoroids
+                if (b.health < b.maxHealth) {
+                    const barW = tileSize * 0.72;
+                    const barH = 3.5;
+                    const bx = b.x - barW * 0.5;
+                    const by = b.y + tileSize * 0.46 + 2;
+                    const ratio = Math.max(0, b.health / b.maxHealth);
+                    ctx.fillStyle = "rgba(4, 8, 18, 0.88)";
+                    ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+                    ctx.fillStyle = ratio <= 0.35 ? "#ef4444" : "#f59e0b";
+                    ctx.fillRect(bx, by, barW * ratio, barH);
+                }
             }
 
             // Placement confirmation / rejection pulse rings
@@ -1245,6 +1303,8 @@
             depositInput,
             withdrawOutput,
             getFactoryJobs,
+            damageBuilding,
+            repairBuilding,
             cleanBuilding,
             cleanAll,
             canPlace,

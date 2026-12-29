@@ -16,6 +16,7 @@
     <script src="js/buildings.js" defer></script>
     <script src="js/pathfinding.js" defer></script>
     <script src="js/particles.js" defer></script>
+    <script src="js/hazards.js" defer></script>
     <script src="js/robot.js" defer></script>
     <script src="js/main.js" defer></script>
 </head>
@@ -120,6 +121,9 @@
 
             <!-- Top-right quick controls shown during PLAYING -->
             <div id="playing-controls" class="playing-controls hidden">
+                <button type="button" class="btn btn-ghost" data-action="trigger-meteor" title="Trigger micrometeoroid strike (F)">
+                    Meteor
+                </button>
                 <button type="button" class="btn btn-ghost" data-action="clean-all" title="Brush dust off all solar panels &amp; rovers (K)">
                     Clean Dust
                 </button>
@@ -145,9 +149,9 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 19 // Maintenance Bots &amp; Repair</p>
+                <p class="eyebrow">Phase 20 // Micrometeoroid Hazards</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Teal Maintenance Bots repair damaged rovers with welding sparks &amp; clean dusty solar panels.</p>
+                <p class="panel-subtitle">Periodic meteoroid strikes leave scorch marks, damage hulls, and shake the camera. Press F to test.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>

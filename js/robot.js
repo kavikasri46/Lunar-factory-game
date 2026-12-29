@@ -1069,21 +1069,25 @@
                 }
             }
 
-            // Priority 2: Dusty exposed solar panels
+            // Priority 2: Damaged or dusty buildings
             if (buildings && Array.isArray(buildings.list)) {
                 for (let i = 0; i < buildings.list.length; i++) {
                     const b = buildings.list[i];
-                    if (b.type !== "SOLAR_PANEL" || (b.dust || 0) < 0.22) {
+                    const needsRepair = b.health < b.maxHealth;
+                    const needsClean = b.type === "SOLAR_PANEL" && (b.dust || 0) >= 0.22;
+                    if (!needsRepair && !needsClean) {
                         continue;
                     }
                     const dist = Math.hypot(b.x - this.position.x, b.y - this.position.y);
-                    const score = 100 + b.dust * 90 - dist * 0.06;
+                    const score = needsRepair
+                        ? 190 + (1 - b.health / b.maxHealth) * 90 - dist * 0.06
+                        : 100 + b.dust * 90 - dist * 0.06;
                     if (score > bestScore) {
                         bestScore = score;
                         best = {
                             kind: "BUILDING",
                             id: b.id,
-                            mode: "CLEAN",
+                            mode: needsRepair ? "REPAIR" : "CLEAN",
                             x: b.x,
                             y: b.y,
                             col: b.col,
@@ -1254,8 +1258,15 @@
                             this.cleanedCount++;
                         }
                     } else if (buildings) {
-                        buildings.cleanBuilding(liveTarget, { powerGrid, particles });
-                        this.cleanedCount++;
+                        if (t.mode === "REPAIR" && typeof buildings.repairBuilding === "function") {
+                            buildings.repairBuilding(liveTarget, particles);
+                            this.repairedCount++;
+                        }
+                        if (buildings.cleanBuilding(liveTarget, { powerGrid, particles })) {
+                            this.cleanedCount++;
+                        } else if (t.mode === "CLEAN") {
+                            this.cleanedCount++;
+                        }
                     }
                     if (particles) {
                         particles.spawnUnloadBurst(
