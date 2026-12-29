@@ -268,10 +268,11 @@
             }
         }
 
-        function drawUnloadZone(ctx, zoom) {
+        function drawUnloadZone(ctx, zoom, brownout = false) {
             ctx.save();
+            const zoneRgb = brownout ? "248, 113, 113" : "245, 158, 11";
 
-            // Soft amber tint across the unloading apron
+            // Soft amber (or red warning during brownout) tint across unloading apron
             const zoneFill = ctx.createRadialGradient(
                 x,
                 y,
@@ -280,9 +281,9 @@
                 y,
                 unloadRadius
             );
-            zoneFill.addColorStop(0, "rgba(245, 158, 11, 0.14)");
-            zoneFill.addColorStop(0.75, "rgba(245, 158, 11, 0.055)");
-            zoneFill.addColorStop(1, "rgba(245, 158, 11, 0.1)");
+            zoneFill.addColorStop(0, `rgba(${zoneRgb}, 0.16)`);
+            zoneFill.addColorStop(0.75, `rgba(${zoneRgb}, 0.055)`);
+            zoneFill.addColorStop(1, `rgba(${zoneRgb}, 0.11)`);
             ctx.fillStyle = zoneFill;
             ctx.beginPath();
             ctx.arc(x, y, unloadRadius, 0, Math.PI * 2);
@@ -304,7 +305,7 @@
             ctx.translate(x, y);
             ctx.rotate(animTime * 0.08);
             ctx.setLineDash([10, 7]);
-            ctx.strokeStyle = "rgba(245, 158, 11, 0.58)";
+            ctx.strokeStyle = `rgba(${zoneRgb}, ${brownout ? 0.82 : 0.58})`;
             ctx.lineWidth = Math.max(1, 1.5 / zoom);
             ctx.beginPath();
             ctx.arc(0, 0, unloadRadius, 0, Math.PI * 2);
@@ -313,13 +314,13 @@
             ctx.restore();
 
             // Subtle inner guide ring + four cardinal docking markers
-            ctx.strokeStyle = "rgba(251, 191, 36, 0.2)";
+            ctx.strokeStyle = brownout ? "rgba(248, 113, 113, 0.35)" : "rgba(251, 191, 36, 0.2)";
             ctx.lineWidth = Math.max(0.8, 1 / zoom);
             ctx.beginPath();
             ctx.arc(x, y, unloadRadius - 10, 0, Math.PI * 2);
             ctx.stroke();
 
-            ctx.fillStyle = "rgba(251, 191, 36, 0.72)";
+            ctx.fillStyle = brownout ? "rgba(248, 113, 113, 0.9)" : "rgba(251, 191, 36, 0.72)";
             for (let i = 0; i < 4; i++) {
                 const angle = i * Math.PI * 0.5;
                 const mx = x + Math.cos(angle) * unloadRadius;
@@ -480,33 +481,43 @@
             ctx.restore();
         }
 
-        function drawAmberBeacon(ctx, zoom) {
-            // Sharp double-flash industrial amber strobe cycle
-            const cycle = animTime % 1.8;
+        function drawAmberBeacon(ctx, zoom, brownout = false) {
+            // Double-flash amber strobe normally; urgent flashing red warning strobe in brownout
+            const cycle = brownout ? animTime % 0.75 : animTime % 1.8;
             let strobe = 0.25;
-            if (cycle < 0.18) {
+            if (brownout) {
+                strobe = cycle < 0.35 ? 0.3 + 0.7 * Math.sin((cycle / 0.35) * Math.PI) : 0.2;
+            } else if (cycle < 0.18) {
                 strobe = 0.25 + 0.75 * Math.sin((cycle / 0.18) * Math.PI);
             } else if (cycle > 0.3 && cycle < 0.46) {
                 strobe = 0.25 + 0.6 * Math.sin(((cycle - 0.3) / 0.16) * Math.PI);
             }
 
-            const pulseWave = (animTime * 0.65) % 1;
-            const haloR = tileSize * (0.42 + strobe * 0.48);
+            const pulseWave = brownout ? (animTime * 1.45) % 1 : (animTime * 0.65) % 1;
+            const haloR = tileSize * (brownout ? 0.65 + strobe * 0.75 : 0.42 + strobe * 0.48);
 
             ctx.save();
 
-            // Expanding subtle amber beacon ping ring
-            ctx.strokeStyle = `rgba(251, 191, 36, ${((1 - pulseWave) * 0.5).toFixed(3)})`;
-            ctx.lineWidth = Math.max(1, 1.4 / zoom);
+            // Expanding beacon ping ring
+            ctx.strokeStyle = brownout
+                ? `rgba(239, 68, 68, ${((1 - pulseWave) * 0.78).toFixed(3)})`
+                : `rgba(251, 191, 36, ${((1 - pulseWave) * 0.5).toFixed(3)})`;
+            ctx.lineWidth = Math.max(1, (brownout ? 2.2 : 1.4) / zoom);
             ctx.beginPath();
-            ctx.arc(x, y, tileSize * (0.28 + pulseWave * 1.15), 0, Math.PI * 2);
+            ctx.arc(x, y, tileSize * (0.28 + pulseWave * (brownout ? 1.5 : 1.15)), 0, Math.PI * 2);
             ctx.stroke();
 
-            // Soft radial amber glow
+            // Soft radial amber or red warning glow
             const glow = ctx.createRadialGradient(x, y, 0, x, y, haloR);
-            glow.addColorStop(0, `rgba(254, 243, 199, ${(0.55 + strobe * 0.4).toFixed(3)})`);
-            glow.addColorStop(0.28, `rgba(245, 158, 11, ${(0.45 + strobe * 0.45).toFixed(3)})`);
-            glow.addColorStop(1, "rgba(245, 158, 11, 0)");
+            if (brownout) {
+                glow.addColorStop(0, `rgba(254, 202, 202, ${(0.55 + strobe * 0.4).toFixed(3)})`);
+                glow.addColorStop(0.32, `rgba(239, 68, 68, ${(0.5 + strobe * 0.45).toFixed(3)})`);
+                glow.addColorStop(1, "rgba(239, 68, 68, 0)");
+            } else {
+                glow.addColorStop(0, `rgba(254, 243, 199, ${(0.55 + strobe * 0.4).toFixed(3)})`);
+                glow.addColorStop(0.28, `rgba(245, 158, 11, ${(0.45 + strobe * 0.45).toFixed(3)})`);
+                glow.addColorStop(1, "rgba(245, 158, 11, 0)");
+            }
             ctx.fillStyle = glow;
             ctx.beginPath();
             ctx.arc(x, y, haloR, 0, Math.PI * 2);
@@ -518,8 +529,10 @@
             ctx.arc(x, y, tileSize * 0.145, 0, Math.PI * 2);
             ctx.fill();
 
-            // Glowing amber lens core
-            ctx.fillStyle = strobe > 0.6 ? "#fef3c7" : "#f59e0b";
+            // Glowing beacon lens core
+            ctx.fillStyle = brownout
+                ? strobe > 0.55 ? "#fecaca" : "#ef4444"
+                : strobe > 0.6 ? "#fef3c7" : "#f59e0b";
             ctx.beginPath();
             ctx.arc(x, y, tileSize * 0.095, 0, Math.PI * 2);
             ctx.fill();
@@ -527,7 +540,7 @@
             ctx.restore();
         }
 
-        function drawLabel(ctx, zoom) {
+        function drawLabel(ctx, zoom, brownout = false) {
             if (zoom < 0.55) {
                 return;
             }
@@ -535,20 +548,21 @@
             ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
             ctx.textAlign = "center";
             ctx.textBaseline = "top";
-            ctx.fillStyle = "rgba(253, 230, 138, 0.92)";
+            ctx.fillStyle = brownout ? "rgba(252, 165, 165, 0.96)" : "rgba(253, 230, 138, 0.92)";
             ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
             ctx.shadowBlur = 4;
-            ctx.fillText("COMMAND DEPOT", x, y + height * 0.5 + 6);
+            ctx.fillText(brownout ? "BROWNOUT // LOW POWER" : "COMMAND DEPOT", x, y + height * 0.5 + 6);
             ctx.restore();
         }
 
         function render(ctx, options = {}) {
             const zoom = options.zoom || 1;
-            drawUnloadZone(ctx, zoom);
+            const brownout = Boolean(options.brownout);
+            drawUnloadZone(ctx, zoom, brownout);
             drawDepotStructure(ctx, zoom);
-            drawAmberBeacon(ctx, zoom);
+            drawAmberBeacon(ctx, zoom, brownout);
             if (!options.hideLabel) {
-                drawLabel(ctx, zoom);
+                drawLabel(ctx, zoom, brownout);
             }
         }
 

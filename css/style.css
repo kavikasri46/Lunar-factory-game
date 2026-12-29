@@ -148,6 +148,119 @@ body {
     text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
 }
 
+.power-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem 0.8rem;
+    padding: 0.42rem 0.75rem;
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    border-radius: 8px;
+    background: rgba(6, 12, 24, 0.82);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+    font-size: 0.71rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.power-bar.is-brownout {
+    border-color: rgba(239, 68, 68, 0.85);
+    background: rgba(48, 10, 14, 0.86);
+    box-shadow: 0 0 22px rgba(239, 68, 68, 0.35);
+}
+
+.power-metric {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+}
+
+.power-label {
+    color: var(--text-secondary);
+    letter-spacing: 0.06em;
+    font-weight: 600;
+}
+
+.power-val {
+    font-weight: 700;
+}
+
+.power-solar {
+    color: #facc15;
+}
+
+.power-demand {
+    color: #cbd5e1;
+}
+
+.power-net-pos {
+    color: #34d399;
+}
+
+.power-net-neg {
+    color: #f87171;
+}
+
+.power-bat-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+}
+
+.power-bat-track {
+    width: 64px;
+    height: 7px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: rgba(30, 41, 59, 0.92);
+    border: 1px solid rgba(148, 163, 184, 0.32);
+}
+
+.power-bat-fill {
+    height: 100%;
+    width: 72%;
+    background: #34d399;
+    transition: width 120ms linear, background-color 180ms ease;
+}
+
+.brownout-badge {
+    padding: 0.14rem 0.42rem;
+    border-radius: 4px;
+    background: #ef4444;
+    color: #fff;
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    animation: brownoutBlink 0.75s ease-in-out infinite;
+}
+
+@keyframes brownoutBlink {
+    0%, 100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.32;
+    }
+}
+
+.brownout-vignette {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    box-shadow: inset 0 0 90px rgba(239, 68, 68, 0.55), inset 0 0 24px rgba(239, 68, 68, 0.45);
+    animation: brownoutVignette 0.85s ease-in-out infinite;
+}
+
+@keyframes brownoutVignette {
+    0%, 100% {
+        opacity: 0.9;
+    }
+    50% {
+        opacity: 0.25;
+    }
+}
+
 .state-panel {
     display: flex;
     flex-direction: column;

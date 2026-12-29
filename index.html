@@ -12,7 +12,9 @@
     <script src="js/terrainGrid.js" defer></script>
     <script src="js/resourceNodes.js" defer></script>
     <script src="js/commandDepot.js" defer></script>
+    <script src="js/powerGrid.js" defer></script>
     <script src="js/pathfinding.js" defer></script>
+    <script src="js/particles.js" defer></script>
     <script src="js/robot.js" defer></script>
     <script src="js/main.js" defer></script>
 </head>
@@ -24,6 +26,7 @@
         </canvas>
 
         <!-- Minimal state-driven UI layer -->
+        <div id="brownout-vignette" class="brownout-vignette hidden" aria-hidden="true"></div>
         <div id="hud-overlay" class="hud-overlay" aria-live="polite">
             <!-- Top-left global inventory HUD shown during PLAYING -->
             <aside id="inventory-hud" class="inventory-hud hidden" aria-label="Global inventory">
@@ -54,11 +57,35 @@
                         <span id="inv-fuel" class="inv-value">0</span>
                     </span>
                 </div>
+                <div id="power-bar" class="power-bar" aria-label="Power grid status">
+                    <span class="power-metric" title="Solar Output">
+                        <span class="power-label">SOLAR</span>
+                        <span id="pwr-solar" class="power-val power-solar">+24.0</span>
+                    </span>
+                    <span class="power-metric" title="Total Demand">
+                        <span class="power-label">LOAD</span>
+                        <span id="pwr-demand" class="power-val power-demand">-12.0</span>
+                    </span>
+                    <span class="power-metric" title="Net Energy Flow (kW)">
+                        <span class="power-label">NET</span>
+                        <span id="pwr-net" class="power-val power-net-pos">+12.0kW</span>
+                    </span>
+                    <span class="power-bat-wrap" title="Grid Battery Storage">
+                        <span class="power-bat-track">
+                            <span id="pwr-bat-fill" class="power-bat-fill"></span>
+                        </span>
+                        <span id="pwr-bat-pct" class="power-val">72%</span>
+                    </span>
+                    <span id="brownout-badge" class="brownout-badge hidden">BROWNOUT</span>
+                </div>
                 <div id="hud-meta" class="hud-meta">MISSION 00:00.0 | ZOOM 100% | WASD/MMB PAN</div>
             </aside>
 
             <!-- Top-right quick controls shown during PLAYING -->
             <div id="playing-controls" class="playing-controls hidden">
+                <button type="button" class="btn btn-ghost" data-action="toggle-eclipse" title="Simulate solar eclipse / brownout (L)">
+                    Eclipse
+                </button>
                 <button type="button" class="btn btn-ghost" data-action="reset-camera" title="Reset Camera View (C)">
                     Reset View
                 </button>
@@ -75,9 +102,9 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 9 // Pathfinding &amp; Avoidance</p>
+                <p class="eyebrow">Phase 11 // Power Grid Manager</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Grid-aware A* navigation around craters &amp; depot. Click a rover to view its path.</p>
+                <p class="panel-subtitle">Solar output, demand, and battery grid online. Press L to test eclipse brownout.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>

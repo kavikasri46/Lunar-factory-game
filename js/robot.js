@@ -316,6 +316,14 @@
             this.activeMiningNodeId = null;
             this.path = [];
             this.pathIndex = 0;
+
+            // Mining cycle timer & spark cadence
+            this.miningCycleDuration =
+                Number.isFinite(options.miningCycleDuration) ? options.miningCycleDuration : 0.45;
+            this.miningTimer = 0;
+            this.sparkTimer = 0;
+            this.tripsCompleted = 0;
+            this.totalDeposited = 0;
         }
 
         get roleConfig() {
@@ -342,6 +350,12 @@
             return this.batteryRatio <= this.lowBatteryThreshold;
         }
 
+        get miningProgress() {
+            return this.miningCycleDuration > 0
+                ? Math.min(1, Math.max(0, this.miningTimer / this.miningCycleDuration))
+                : 0;
+        }
+
         canTransition(nextState) {
             if (!Object.prototype.hasOwnProperty.call(ROBOT_TRANSITIONS, nextState)) {
                 return false;
@@ -357,11 +371,16 @@
                 return false;
             }
 
-            if (this.state === ROBOT_STATES.MINING && this.activeMiningNodeId !== null) {
-                if (resources && typeof resources.setMiningActive === "function") {
-                    resources.setMiningActive(this.activeMiningNodeId, false);
+            // Clean up active mining visual & timers when leaving MINING state
+            if (this.state === ROBOT_STATES.MINING) {
+                this.miningTimer = 0;
+                this.sparkTimer = 0;
+                if (this.activeMiningNodeId !== null) {
+                    if (resources && typeof resources.setMiningActive === "function") {
+                        resources.setMiningActive(this.activeMiningNodeId, false);
+                    }
+                    this.activeMiningNodeId = null;
                 }
-                this.activeMiningNodeId = null;
             }
 
             const prev = this.state;
@@ -397,7 +416,7 @@
             this.pathIndex = 0;
         }
 
-        assignNode(node, terrain, resources = null, pathfinder = null, depot = null) {
+        assignNode(node, terrain, resources = null, pathfinder = null, depot = null, buildings = null) {
             if (!node || node.depleted || this.state === ROBOT_STATES.BROKEN) {
                 return false;
             }
@@ -408,13 +427,17 @@
                 y: rect.y + rect.size * 0.5,
             };
             if (pathfinder) {
+                const pfOpts = buildings
+                    ? { isBuildingBlocked: (c, r) => buildings.isTileOccupied(c, r) }
+                    : {};
                 const waypoints = pathfinder.findWorldPath(
                     this.position.x,
                     this.position.y,
                     node.col,
                     node.row,
                     terrain,
-                    depot
+                    depot,
+                    pfOpts
                 );
                 this.setPath(waypoints);
             } else {
@@ -423,7 +446,7 @@
             return this.setState(ROBOT_STATES.MOVING_TO_MINE, `En route to ${node.type}`, resources);
         }
 
-        commandReturn(depot, reason = "Returning to depot", resources = null, terrain = null, pathfinder = null) {
+        commandReturn(depot, reason = "Returning to depot", resources = null, terrain = null, pathfinder = null, buildings = null) {
             if (this.state === ROBOT_STATES.BROKEN) {
                 return false;
             }
@@ -432,13 +455,17 @@
             if (depot && terrain && pathfinder) {
                 const goalCol = Math.floor(depot.x / terrain.worldTileSize);
                 const goalRow = Math.floor(depot.y / terrain.worldTileSize);
+                const pfOpts = buildings
+                    ? { isBuildingBlocked: (c, r) => buildings.isTileOccupied(c, r) }
+                    : {};
                 const waypoints = pathfinder.findWorldPath(
                     this.position.x,
                     this.position.y,
                     goalCol,
                     goalRow,
                     terrain,
-                    depot
+                    depot,
+                    pfOpts
                 );
                 this.setPath(waypoints);
             } else {
@@ -461,13 +488,24 @@
             return this.setState(ROBOT_STATES.IDLE, "Repaired", resources);
         }
 
-        unloadIntoDepot(depot, inventory) {
+        unloadIntoDepot(depot, inventory, particles = null, resources = null) {
             if (!this.hasCargo || !depot || !inventory) {
                 return 0;
             }
             const amount = this.cargo.amount;
             const type = this.cargo.type;
             if (depot.deposit(type, amount, inventory)) {
+                this.tripsCompleted++;
+                this.totalDeposited += amount;
+                if (particles && typeof particles.spawnUnloadBurst === "function") {
+                    const meta = resources ? resources.getMeta(type) : null;
+                    particles.spawnUnloadBurst(
+                        this.position.x,
+                        this.position.y,
+                        meta ? meta.color : "#facc15",
+                        10
+                    );
+                }
                 this.cargo.amount = 0;
                 this.cargo.type = null;
                 return amount;
@@ -640,7 +678,7 @@
         }
 
         update(dt, context = {}) {
-            const { terrain, resources, depot, inventory, tracks, pathfinder, robots } = context;
+            const { terrain, resources, depot, inventory, tracks, pathfinder, robots, particles, powerGrid, buildings } = context;
             this.animTime += dt;
             this.timeInState += dt;
 
@@ -651,7 +689,7 @@
 
                     if (depot && depot.isInUnloadZone(this.position.x, this.position.y)) {
                         if (this.hasCargo) {
-                            this.unloadIntoDepot(depot, inventory);
+                            this.unloadIntoDepot(depot, inventory, particles, resources);
                         }
                         if (this.batteryRatio < 0.99) {
                             this.setState(ROBOT_STATES.CHARGING, "Recharging at depot", resources);
@@ -660,19 +698,19 @@
                     }
 
                     if (this.hasCargo && depot) {
-                        this.commandReturn(depot, "Delivering cargo", resources, terrain, pathfinder);
+                        this.commandReturn(depot, "Delivering cargo", resources, terrain, pathfinder, buildings);
                         break;
                     }
 
                     if (this.isLowBattery && depot) {
-                        this.commandReturn(depot, "Low battery", resources, terrain, pathfinder);
+                        this.commandReturn(depot, "Low battery", resources, terrain, pathfinder, buildings);
                         break;
                     }
 
                     if (this.autoDispatch && !this.isCargoFull && resources && terrain) {
                         const target = this.pickNearestNode(resources, terrain);
                         if (target) {
-                            this.assignNode(target, terrain, resources, pathfinder, depot);
+                            this.assignNode(target, terrain, resources, pathfinder, depot, buildings);
                         }
                     }
                     break;
@@ -742,18 +780,19 @@
 
                     if (!node || node.depleted) {
                         if (this.hasCargo && depot) {
-                            this.commandReturn(depot, "Deposit depleted", resources, terrain, pathfinder);
+                            this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder);
                         } else {
-                            this.setState(ROBOT_STATES.IDLE, "Deposit depleted", resources);
+                            this.setState(ROBOT_STATES.IDLE, "Deposit empty", resources);
                         }
                         break;
                     }
 
                     const rect = terrain.tileToWorld(node.col, node.row);
-                    const desiredAngle = Math.atan2(
-                        rect.y + rect.size * 0.5 - this.position.y,
-                        rect.x + rect.size * 0.5 - this.position.x
-                    );
+                    const nodeX = rect.x + rect.size * 0.5;
+                    const nodeY = rect.y + rect.size * 0.5;
+                    this.targetPos = { x: nodeX, y: nodeY };
+
+                    const desiredAngle = Math.atan2(nodeY - this.position.y, nodeX - this.position.x);
                     this.heading = rotateToward(this.heading, desiredAngle, this.turnRate * dt);
 
                     if (this.cargo.type && this.cargo.type !== node.type && this.hasCargo) {
@@ -767,24 +806,59 @@
 
                     const space = Math.max(0, this.cargoCapacity - this.cargo.amount);
                     if (space <= 0.001) {
-                        this.commandReturn(depot, "Cargo full", resources, terrain, pathfinder);
+                        this.commandReturn(depot, "Cargo full — returning", resources, terrain, pathfinder);
                         break;
                     }
 
                     resources.setMiningActive(node.id, true);
                     this.activeMiningNodeId = node.id;
-                    const result = resources.mineNode(node, Math.min(this.mineRate * dt, space));
-                    if (result.extracted > 0) {
-                        this.cargo.type = result.type;
-                        this.cargo.amount += result.extracted;
+
+                    // Continuous sizzling drill spark particles at the target deposit
+                    const nodeMeta = resources.getMeta(node.type);
+                    if (particles) {
+                        this.sparkTimer += dt;
+                        if (this.sparkTimer >= 0.09) {
+                            this.sparkTimer %= 0.09;
+                            particles.spawnSparks(nodeX, nodeY, {
+                                count: 2,
+                                color: nodeMeta ? nodeMeta.colorLight : "#fef08a",
+                                accentColor: nodeMeta ? nodeMeta.color : "#f59e0b",
+                                speed: 46,
+                                angle: desiredAngle + Math.PI,
+                                spread: Math.PI * 1.15,
+                            });
+                        }
                     }
 
-                    if (this.isCargoFull) {
-                        this.commandReturn(depot, "Cargo full", resources, terrain, pathfinder);
-                    } else if (result.depleted) {
-                        this.commandReturn(depot, "Deposit depleted", resources, terrain, pathfinder);
-                    } else if (this.isLowBattery) {
-                        this.commandReturn(depot, "Low battery", resources, terrain, pathfinder);
+                    // Rhythmic extraction mining timer extracting finite chunks per cycle
+                    this.miningTimer += dt;
+                    if (this.miningTimer >= this.miningCycleDuration) {
+                        const cycles = Math.floor(this.miningTimer / this.miningCycleDuration);
+                        this.miningTimer -= cycles * this.miningCycleDuration;
+
+                        const batchRequest = Math.min(this.mineRate * this.miningCycleDuration * cycles, space);
+                        const result = resources.mineNode(node, batchRequest);
+                        if (result.extracted > 0) {
+                            this.cargo.type = result.type;
+                            this.cargo.amount += result.extracted;
+                            if (particles) {
+                                particles.spawnSparks(nodeX, nodeY, {
+                                    count: 6,
+                                    color: nodeMeta ? nodeMeta.colorLight : "#fef08a",
+                                    accentColor: nodeMeta ? nodeMeta.color : "#f59e0b",
+                                    speed: 68,
+                                    spread: Math.PI * 2,
+                                });
+                            }
+                        }
+
+                        if (this.isCargoFull) {
+                            this.commandReturn(depot, "Cargo full — returning", resources, terrain, pathfinder);
+                        } else if (result.depleted) {
+                            this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder);
+                        } else if (this.isLowBattery) {
+                            this.commandReturn(depot, "Low battery — returning", resources, terrain, pathfinder);
+                        }
                     }
                     break;
                 }
@@ -817,7 +891,7 @@
 
                     if (depot.isInUnloadZone(this.position.x, this.position.y) || remainingDist <= depot.unloadRadius * 0.88) {
                         this.clearPath();
-                        this.unloadIntoDepot(depot, inventory);
+                        this.unloadIntoDepot(depot, inventory, particles, resources);
                         if (this.batteryRatio < 0.99) {
                             this.setState(ROBOT_STATES.CHARGING, "Charging at depot", resources);
                         } else {
@@ -830,7 +904,8 @@
                 case ROBOT_STATES.CHARGING: {
                     this.velocity.x = 0;
                     this.velocity.y = 0;
-                    this.battery = Math.min(this.maxBattery, this.battery + this.chargeRate * dt);
+                    const chargeScale = powerGrid && powerGrid.isBrownout ? 0.15 : 1;
+                    this.battery = Math.min(this.maxBattery, this.battery + this.chargeRate * chargeScale * dt);
                     if (this.battery >= this.maxBattery - 0.001) {
                         this.battery = this.maxBattery;
                         this.setState(ROBOT_STATES.IDLE, "Fully charged", resources);
@@ -901,6 +976,19 @@
                 ctx.beginPath();
                 ctx.moveTo(x, y);
                 ctx.lineTo(this.targetPos.x, this.targetPos.y);
+                ctx.stroke();
+
+                // Crisp circular mining-cycle timer arc around the target deposit
+                ctx.strokeStyle = "rgba(250, 204, 21, 0.85)";
+                ctx.lineWidth = Math.max(1.2, 2 / zoom);
+                ctx.beginPath();
+                ctx.arc(
+                    this.targetPos.x,
+                    this.targetPos.y,
+                    15,
+                    -Math.PI * 0.5,
+                    -Math.PI * 0.5 + Math.PI * 2 * this.miningProgress
+                );
                 ctx.stroke();
             }
 
@@ -1062,6 +1150,61 @@
                 ctx.fillStyle = STATE_BADGE_COLORS[this.state];
                 ctx.fillText(`${this.name} ${this.state}`, x, by + barH + 3);
             }
+
+            ctx.restore();
+        }
+
+        /**
+         * Renders luminous night-time elements (headlamp cones, beacons,
+         * visor glows) ABOVE the subtle lunar night shadow wash so robot
+         * headings stay crisp and glowing through the dark.
+         */
+        renderHeadingGlow(ctx) {
+            const isBroken = this.state === ROBOT_STATES.BROKEN;
+            const { x, y } = this.position;
+            const isMoving =
+                this.state === ROBOT_STATES.MOVING_TO_MINE ||
+                this.state === ROBOT_STATES.RETURNING;
+
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(this.heading);
+
+            if (!isBroken) {
+                // Additive-style warm headlamp beam cutting through lunar night
+                const beamLen = isMoving ? 58 : 34;
+                const beamHalfW = isMoving ? 20 : 12;
+                const cone = ctx.createLinearGradient(8, 0, beamLen, 0);
+                cone.addColorStop(0, "rgba(254, 249, 195, 0.48)");
+                cone.addColorStop(0.45, "rgba(250, 204, 21, 0.16)");
+                cone.addColorStop(1, "rgba(250, 204, 21, 0)");
+                ctx.fillStyle = cone;
+                ctx.beginPath();
+                ctx.moveTo(8, -4.5);
+                ctx.lineTo(beamLen, -beamHalfW);
+                ctx.lineTo(beamLen, beamHalfW);
+                ctx.lineTo(8, 4.5);
+                ctx.closePath();
+                ctx.fill();
+
+                // Bright twin headlight lenses
+                ctx.fillStyle = "#fef9c3";
+                ctx.beginPath();
+                ctx.arc(8.5, -3.5, 1.5, 0, Math.PI * 2);
+                ctx.arc(8.5, 3.5, 1.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Glowing top state strobe
+            const ledColor = isBroken
+                ? Math.sin(this.animTime * 12) > 0
+                    ? "rgba(248, 113, 113, 0.9)"
+                    : "rgba(127, 29, 29, 0.25)"
+                : STATE_BADGE_COLORS[this.state];
+            ctx.fillStyle = ledColor;
+            ctx.beginPath();
+            ctx.arc(-0.4, 0, 2.3, 0, Math.PI * 2);
+            ctx.fill();
 
             ctx.restore();
         }

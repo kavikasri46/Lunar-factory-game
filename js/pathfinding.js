@@ -337,7 +337,7 @@
      * Resolves pairwise rover overlaps and keeps every rover clear of the
      * Command Depot building core and world edges so rovers never stack.
      */
-    function resolveRobotCollisions(robots, terrain, depot) {
+    function resolveRobotCollisions(robots, terrain, depot, buildings = null) {
         if (!robots || robots.length === 0) {
             return;
         }
@@ -391,7 +391,7 @@
             }
         }
 
-        // 2. Push rovers cleanly outside Command Depot building core & world borders
+        // 2. Push rovers cleanly outside Command Depot core, placed buildings & world borders
         for (let i = 0; i < robots.length; i++) {
             const r = robots[i];
             if (depot) {
@@ -406,6 +406,26 @@
                         r.position.x = depot.x + (dx >= 0 ? halfW : -halfW);
                     } else {
                         r.position.y = depot.y + (dy >= 0 ? halfH : -halfH);
+                    }
+                }
+            }
+
+            if (buildings && Array.isArray(buildings.list) && terrain) {
+                const halfTile = terrain.worldTileSize * 0.5;
+                for (let j = 0; j < buildings.list.length; j++) {
+                    const b = buildings.list[j];
+                    const halfW = halfTile + r.radius + 1;
+                    const halfH = halfTile + r.radius + 1;
+                    const dx = r.position.x - b.x;
+                    const dy = r.position.y - b.y;
+                    if (Math.abs(dx) < halfW && Math.abs(dy) < halfH) {
+                        const penX = halfW - Math.abs(dx);
+                        const penY = halfH - Math.abs(dy);
+                        if (penX < penY) {
+                            r.position.x = b.x + (dx >= 0 ? halfW : -halfW);
+                        } else {
+                            r.position.y = b.y + (dy >= 0 ? halfH : -halfH);
+                        }
                     }
                 }
             }

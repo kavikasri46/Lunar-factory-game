@@ -24,8 +24,10 @@
         INVENTORY_ORDER,
         createInventory,
         createCommandDepot,
+        createPowerGrid,
         createPathfinder,
         resolveRobotCollisions,
+        createParticleSystem,
         ROBOT_STATES,
         ROBOT_ROLES,
         createTireTrackSystem,
@@ -47,8 +49,14 @@
     if (!INVENTORY_KEYS || typeof createInventory !== "function" || typeof createCommandDepot !== "function") {
         throw new Error("Lunar Factory: commandDepot.js must load before main.js.");
     }
+    if (typeof createPowerGrid !== "function") {
+        throw new Error("Lunar Factory: powerGrid.js must load before main.js.");
+    }
     if (typeof createPathfinder !== "function" || typeof resolveRobotCollisions !== "function") {
         throw new Error("Lunar Factory: pathfinding.js must load before main.js.");
+    }
+    if (typeof createParticleSystem !== "function") {
+        throw new Error("Lunar Factory: particles.js must load before main.js.");
     }
     if (!ROBOT_STATES || !ROBOT_ROLES || typeof Robot !== "function" || typeof createTireTrackSystem !== "function") {
         throw new Error("Lunar Factory: robot.js must load before main.js.");
@@ -56,7 +64,16 @@
 
     const ui = {
         overlay: document.getElementById("hud-overlay"),
+        brownoutVignette: document.getElementById("brownout-vignette"),
         inventoryHud: document.getElementById("inventory-hud"),
+        powerBar: document.getElementById("power-bar"),
+        pwrSolar: document.getElementById("pwr-solar"),
+        pwrDemand: document.getElementById("pwr-demand"),
+        pwrNet: document.getElementById("pwr-net"),
+        pwrBatFill: document.getElementById("pwr-bat-fill"),
+        pwrBatPct: document.getElementById("pwr-bat-pct"),
+        brownoutBadge: document.getElementById("brownout-badge"),
+        eclipseBtn: document.querySelector('[data-action="toggle-eclipse"]'),
         hudMeta: document.getElementById("hud-meta"),
         invValues: {
             [INVENTORY_KEYS.REGOLITH]: document.getElementById("inv-regolith"),
@@ -112,6 +129,7 @@
         hoveredRobotId: null,
         selectedRobotId: null,
         miningNodeId: null,
+        manualSparkTimer: 0,
     };
 
     const stateManager = createStateManager(GAME_STATES.TITLE);
@@ -130,7 +148,17 @@
 
     const inventory = createInventory(INITIAL_INVENTORY);
     const depot = createCommandDepot(terrain, { unloadRadiusTiles: 3.2 });
+    const powerGrid = createPowerGrid({
+        batteryCapacity: 120,
+        initialBattery: 86,
+        cycleDuration: 120,
+        minSunlight: 0.25,
+        recoveryThreshold: 0.1,
+    });
+    powerGrid.registerSource("depot-solar", 24, "Depot Solar Array", true);
+    powerGrid.registerConsumer("depot-core", 12, "Command Depot Core");
     const pathfinder = createPathfinder();
+    const particles = createParticleSystem({ maxParticles: 420 });
     const tireTracks = createTireTrackSystem({ maxMarks: 1000, fadeDuration: 22 });
 
     /** @type {Array<Robot>} */
@@ -139,6 +167,7 @@
     function spawnStarterRobots() {
         const ts = terrain.worldTileSize;
         tireTracks.clear();
+        particles.clear();
         robots = [
             new Robot({
                 id: 1,
@@ -191,6 +220,60 @@
                 el.textContent = String(Math.floor(inventory.get(key)));
             }
         }
+    }
+
+    function syncPowerHud() {
+        const snap = powerGrid.getSnapshot();
+        if (ui.pwrSolar) {
+            ui.pwrSolar.textContent = `+${snap.solarOutput.toFixed(1)}`;
+        }
+        if (ui.pwrDemand) {
+            ui.pwrDemand.textContent = `-${snap.totalDemand.toFixed(1)}`;
+        }
+        if (ui.pwrNet) {
+            const sign = snap.netFlow >= 0 ? "+" : "";
+            ui.pwrNet.textContent = `${sign}${snap.netFlow.toFixed(1)}kW`;
+            ui.pwrNet.classList.toggle("power-net-pos", snap.netFlow >= 0);
+            ui.pwrNet.classList.toggle("power-net-neg", snap.netFlow < 0);
+        }
+        const pct = Math.round(snap.batteryRatio * 100);
+        if (ui.pwrBatPct) {
+            ui.pwrBatPct.textContent = `${pct}%`;
+        }
+        if (ui.pwrBatFill) {
+            ui.pwrBatFill.style.width = `${pct}%`;
+            ui.pwrBatFill.style.backgroundColor = snap.isBrownout || pct <= 20
+                ? "#ef4444"
+                : pct <= 45
+                  ? "#f59e0b"
+                  : "#34d399";
+        }
+        if (ui.powerBar) {
+            ui.powerBar.classList.toggle("is-brownout", snap.isBrownout);
+        }
+        if (ui.brownoutBadge) {
+            ui.brownoutBadge.classList.toggle("hidden", !snap.isBrownout);
+        }
+        if (ui.brownoutVignette) {
+            ui.brownoutVignette.classList.toggle(
+                "hidden",
+                !(snap.isBrownout && stateManager.current === GAME_STATES.PLAYING)
+            );
+        }
+        if (ui.eclipseBtn) {
+            ui.eclipseBtn.textContent = snap.isEclipseOverride ? "Restore Sun" : "Eclipse";
+        }
+    }
+
+    function toggleEclipse() {
+        if (powerGrid.isEclipseOverride) {
+            powerGrid.setSunlightOverride(null);
+            powerGrid.setForcedLoad(0);
+        } else {
+            powerGrid.setSunlightOverride(0.08);
+            powerGrid.setForcedLoad(10);
+        }
+        syncPowerHud();
     }
 
     function syncHudMeta() {
@@ -390,10 +473,12 @@
         resources.stopAllMining();
         state.sessionTime = 0;
         inventory.reset(INITIAL_INVENTORY);
+        powerGrid.reset(86);
         resources.generate(terrain);
         spawnStarterRobots();
         camera.reset();
         syncInventoryHud();
+        syncPowerHud();
         syncHudMeta();
     }
 
@@ -421,6 +506,9 @@
         if (ui.overlay) {
             ui.overlay.classList.toggle("is-dimmed", isPaused || isGameOver);
         }
+        if (ui.brownoutVignette) {
+            ui.brownoutVignette.classList.toggle("hidden", !(isPlaying && powerGrid.isBrownout));
+        }
         if (isGameOver && ui.gameoverSummary) {
             const snap = inventory.getSnapshot();
             ui.gameoverSummary.textContent =
@@ -438,6 +526,7 @@
         tireTracks.render(renderCtx);
         depot.render(renderCtx, {
             zoom: camera.zoom,
+            brownout: powerGrid.isBrownout,
             hideLabel: Boolean(options.hideLabel),
         });
         resources.render(renderCtx, terrain, {
@@ -453,6 +542,7 @@
                 hovered: robot.id === state.hoveredRobotId,
             });
         }
+        particles.render(renderCtx, camera.zoom);
         renderCtx.restore();
     }
 
@@ -498,8 +588,23 @@
                 depot.update(dt);
                 resources.update(dt);
                 tireTracks.update(dt);
+                particles.update(dt);
 
-                const robotContext = { terrain, resources, depot, inventory, tracks: tireTracks, pathfinder, robots };
+                const chargingCount = robots.filter((r) => r.state === ROBOT_STATES.CHARGING).length;
+                powerGrid.setChargingDemand(chargingCount * 10);
+                powerGrid.update(dt);
+
+                const robotContext = {
+                    terrain,
+                    resources,
+                    depot,
+                    inventory,
+                    tracks: tireTracks,
+                    pathfinder,
+                    robots,
+                    particles,
+                    powerGrid,
+                };
                 for (let i = 0; i < robots.length; i++) {
                     robots[i].update(dt, robotContext);
                 }
@@ -512,17 +617,35 @@
                         const result = resources.mineNode(node, meta.harvestRate * dt);
                         if (result.extracted > 0) {
                             depot.deposit(result.type, result.extracted, inventory);
+                            state.manualSparkTimer += dt;
+                            if (state.manualSparkTimer >= 0.08) {
+                                state.manualSparkTimer %= 0.08;
+                                const rect = terrain.tileToWorld(node.col, node.row);
+                                particles.spawnSparks(
+                                    rect.x + rect.size * 0.5,
+                                    rect.y + rect.size * 0.5,
+                                    {
+                                        count: 3,
+                                        color: meta.colorLight,
+                                        accentColor: meta.color,
+                                        speed: 56,
+                                    }
+                                );
+                            }
                         }
                         if (result.depleted) {
                             state.miningNodeId = null;
+                            state.manualSparkTimer = 0;
                         }
                     } else {
                         state.miningNodeId = null;
+                        state.manualSparkTimer = 0;
                     }
                 }
 
                 if (state.sessionTime - state.lastHudSync >= 0.1) {
                     state.lastHudSync = state.sessionTime;
+                    syncPowerHud();
                     syncHudMeta();
                 }
             },
@@ -792,6 +915,9 @@
                 syncHudMeta();
                 render();
                 break;
+            case "toggle-eclipse":
+                toggleEclipse();
+                break;
             default:
                 break;
         }
@@ -956,6 +1082,9 @@
             } else if (key === "b") {
                 event.preventDefault();
                 toggleSelectedRobotFault();
+            } else if (key === "l") {
+                event.preventDefault();
+                toggleEclipse();
             }
             return;
         }
@@ -1039,6 +1168,7 @@
 
     function init() {
         syncInventoryHud();
+        syncPowerHud();
         registerGameStates();
         bindEvents();
         resizeCanvas(true);
@@ -1059,8 +1189,10 @@
         terrain,
         resources,
         depot,
+        powerGrid,
         inventory,
         pathfinder,
+        particles,
         tireTracks,
         get robots() {
             return robots;
