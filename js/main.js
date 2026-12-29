@@ -32,6 +32,7 @@
         resolveRobotCollisions,
         createParticleSystem,
         createHazardManager,
+        createMassDriverManager,
         ROBOT_STATES,
         ROBOT_ROLES,
         createTireTrackSystem,
@@ -68,6 +69,9 @@
     if (typeof createHazardManager !== "function") {
         throw new Error("Lunar Factory: hazards.js must load before main.js.");
     }
+    if (typeof createMassDriverManager !== "function") {
+        throw new Error("Lunar Factory: massDriver.js must load before main.js.");
+    }
     if (!ROBOT_STATES || !ROBOT_ROLES || typeof Robot !== "function" || typeof createTireTrackSystem !== "function") {
         throw new Error("Lunar Factory: robot.js must load before main.js.");
     }
@@ -83,7 +87,9 @@
         pwrBatFill: document.getElementById("pwr-bat-fill"),
         pwrBatPct: document.getElementById("pwr-bat-pct"),
         dayPhaseBadge: document.getElementById("day-phase-badge"),
+        quotaBadge: document.getElementById("quota-badge"),
         brownoutBadge: document.getElementById("brownout-badge"),
+        launchPodBtn: document.getElementById("launch-pod-btn"),
         buildToolbar: document.getElementById("build-toolbar"),
         buildButtons: Array.from(document.querySelectorAll("[data-build]")),
         eclipseBtn: document.querySelector('[data-action="toggle-eclipse"]'),
@@ -99,6 +105,8 @@
         panelTitle: document.getElementById("panel-title"),
         panelPaused: document.getElementById("panel-paused"),
         panelGameover: document.getElementById("panel-gameover"),
+        gameoverEyebrow: document.getElementById("gameover-eyebrow"),
+        gameoverHeading: document.getElementById("gameover-heading"),
         gameoverSummary: document.getElementById("gameover-summary"),
     };
 
@@ -180,6 +188,18 @@
         initialDelay: 10,
         warningDuration: 2.2,
         blastRadius: 48,
+    });
+    const massDriver = createMassDriverManager({
+        victoryQuota: 3,
+        chargeDuration: 3.2,
+        launchSpikeKw: 48,
+        onLaunchComplete: () => {
+            syncPowerHud();
+            syncHudMeta();
+        },
+        onVictory: () => {
+            stateManager.transition(GAME_STATES.GAMEOVER, { victory: true });
+        },
     });
     const tireTracks = createTireTrackSystem({ maxMarks: 1000, fadeDuration: 22 });
 
@@ -347,6 +367,17 @@
             ui.dayPhaseBadge.textContent = `SOL ${snap.dayCount} • ${snap.dayPhase} ${cyclePct}%`;
             ui.dayPhaseBadge.classList.toggle("is-dusk", snap.dayPhase === "DUSK" || snap.dayPhase === "DAWN");
             ui.dayPhaseBadge.classList.toggle("is-night", snap.dayPhase === "NIGHT");
+        }
+        if (ui.quotaBadge) {
+            ui.quotaBadge.textContent = `PODS ${massDriver.podsLaunched}/${massDriver.victoryQuota}`;
+        }
+        if (ui.launchPodBtn) {
+            const showLaunch = massDriver.isBuilt && !massDriver.isVictory;
+            ui.launchPodBtn.classList.toggle("hidden", !showLaunch);
+            if (showLaunch) {
+                const check = massDriver.canStartLaunch(inventory, powerGrid);
+                ui.launchPodBtn.classList.toggle("is-ready", check.ok);
+            }
         }
         if (ui.brownoutVignette) {
             ui.brownoutVignette.classList.toggle(
@@ -566,6 +597,7 @@
         const nextSeed = (terrain.seed + 7919 + Math.floor(Math.random() * 100000)) >>> 0;
         terrain.regenerate(nextSeed);
         buildings.clear(powerGrid);
+        massDriver.reset(powerGrid);
         hazards.clear();
         resources.generate(terrain);
         spawnStarterRobots();
@@ -583,6 +615,7 @@
         pressedKeys.clear();
         resources.stopAllMining();
         buildings.clear(powerGrid);
+        massDriver.reset(powerGrid);
         hazards.clear();
         state.sessionTime = 0;
         inventory.reset(INITIAL_INVENTORY);
@@ -625,10 +658,25 @@
         if (ui.brownoutVignette) {
             ui.brownoutVignette.classList.toggle("hidden", !(isPlaying && powerGrid.isBrownout));
         }
-        if (isGameOver && ui.gameoverSummary) {
-            const snap = inventory.getSnapshot();
-            ui.gameoverSummary.textContent =
-                `Session ${formatClock(state.sessionTime)} | REG ${Math.floor(snap.regolith)} ORE ${Math.floor(snap.ore)} ICE ${Math.floor(snap.ice)} MTL ${Math.floor(snap.metal)} FUEL ${Math.floor(snap.fuel)}`;
+        if (isGameOver) {
+            const won = massDriver.isVictory;
+            if (ui.panelGameover) {
+                ui.panelGameover.classList.toggle("is-victory", won);
+            }
+            if (ui.gameoverEyebrow) {
+                ui.gameoverEyebrow.textContent = won ? "Victory Quota Achieved" : "Mission Terminated";
+                ui.gameoverEyebrow.classList.toggle("eyebrow-victory", won);
+                ui.gameoverEyebrow.classList.toggle("eyebrow-danger", !won);
+            }
+            if (ui.gameoverHeading) {
+                ui.gameoverHeading.textContent = won ? "Mission Victory" : "Game Over";
+            }
+            if (ui.gameoverSummary) {
+                const snap = inventory.getSnapshot();
+                ui.gameoverSummary.textContent = won
+                    ? `Launched ${massDriver.podsLaunched}/${massDriver.victoryQuota} pods in ${formatClock(state.sessionTime)} (SOL ${powerGrid.dayCount}) | Strikes survived: ${hazards.strikeCount}`
+                    : `Session ${formatClock(state.sessionTime)} | PODS ${massDriver.podsLaunched}/${massDriver.victoryQuota} | MTL ${Math.floor(snap.metal)} FUEL ${Math.floor(snap.fuel)}`;
+            }
         }
     }
 
@@ -736,6 +784,7 @@
             robots[i].renderHeadingGlow(renderCtx, camera.zoom);
         }
         particles.render(renderCtx, camera.zoom);
+        massDriver.renderGlowAndPods(renderCtx, powerGrid, camera.zoom);
         hazards.renderTelegraphs(renderCtx, camera.zoom);
 
         // Placement ghost preview when building structures
@@ -806,6 +855,12 @@
                     resources,
                     powerGrid,
                     inventory,
+                });
+                massDriver.update(dt, {
+                    powerGrid,
+                    particles,
+                    hazards,
+                    buildings,
                 });
 
                 const chargingCount = robots.filter((r) => r.state === ROBOT_STATES.CHARGING).length;
@@ -1022,6 +1077,11 @@
                 info = `+${cfg.batteryBonus} kWh BUFFER (${Math.round(powerGrid.batteryRatio * 100)}%)`;
             } else if (hoveredBuilding.type === BUILDING_TYPES.CHARGING_PAD) {
                 info = `INDUCTION PAD  -${cfg.demand} kW  •  R-CLICK SALVAGE`;
+            } else if (hoveredBuilding.type === BUILDING_TYPES.MASS_DRIVER) {
+                const status = massDriver.state === "CHARGING_LAUNCH"
+                    ? `SURGING +${massDriver.launchSpikeKw}kW`
+                    : `PODS ${massDriver.podsLaunched}/${massDriver.victoryQuota}  •  [U] LAUNCH`;
+                info = `${status}  •  HP ${Math.round(hoveredBuilding.health)}%`;
             } else {
                 const status = hoveredBuilding.backlogged
                     ? "BACKLOGGED"
@@ -1207,6 +1267,11 @@
                 break;
             case "trigger-meteor":
                 hazards.triggerStrike(terrain, { depot, buildings });
+                break;
+            case "launch-pod":
+                massDriver.startLaunch({ inventory, powerGrid, buildings });
+                syncInventoryHud();
+                syncPowerHud();
                 break;
             case "cancel-build":
                 setBuildMode(null);
@@ -1481,6 +1546,18 @@
             } else if (key === "f") {
                 event.preventDefault();
                 hazards.triggerStrike(terrain, { depot, buildings });
+            } else if (key === "8") {
+                event.preventDefault();
+                setBuildMode(
+                    state.selectedBuildType === BUILDING_TYPES.MASS_DRIVER
+                        ? null
+                        : BUILDING_TYPES.MASS_DRIVER
+                );
+            } else if (key === "u") {
+                event.preventDefault();
+                massDriver.startLaunch({ inventory, powerGrid, buildings });
+                syncInventoryHud();
+                syncPowerHud();
             }
             return;
         }
@@ -1620,6 +1697,7 @@
         pathfinder,
         particles,
         hazards,
+        massDriver,
         tireTracks,
         get robots() {
             return robots;

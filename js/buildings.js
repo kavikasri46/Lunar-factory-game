@@ -8,6 +8,7 @@
         ICE_REFINERY: "ICE_REFINERY",
         ELECTROLYSIS_PLANT: "ICE_REFINERY",
         CHARGING_PAD: "CHARGING_PAD",
+        MASS_DRIVER: "MASS_DRIVER",
     });
 
     const BUILDING_ORDER = Object.freeze([
@@ -16,6 +17,7 @@
         BUILDING_TYPES.ORE_SMELTER,
         BUILDING_TYPES.ICE_REFINERY,
         BUILDING_TYPES.CHARGING_PAD,
+        BUILDING_TYPES.MASS_DRIVER,
     ]);
 
     const BUILDING_CONFIG = Object.freeze({
@@ -103,6 +105,20 @@
             accent: "#a7f3d0",
             rgb: "52, 211, 153",
         }),
+        [BUILDING_TYPES.MASS_DRIVER]: Object.freeze({
+            type: BUILDING_TYPES.MASS_DRIVER,
+            label: "Mass Driver",
+            shortLabel: "MASS DRV",
+            hotkey: "8",
+            cost: Object.freeze({ metal: 45, fuel: 20 }),
+            maxCount: 1,
+            solarOutput: 0,
+            batteryBonus: 0,
+            demand: 8,
+            color: "#e0f2fe",
+            accent: "#38bdf8",
+            rgb: "56, 189, 248",
+        }),
     });
 
     /**
@@ -168,6 +184,16 @@
                 .join(" + ");
         }
 
+        function countByType(type) {
+            let n = 0;
+            for (let i = 0; i < buildings.length; i++) {
+                if (buildings[i].type === type) {
+                    n++;
+                }
+            }
+            return n;
+        }
+
         function syncPowerGrid(powerGrid) {
             if (!powerGrid) {
                 return;
@@ -226,6 +252,9 @@
             const cfg = BUILDING_CONFIG[type];
             if (!cfg || !terrain) {
                 return { valid: false, reason: "Invalid building" };
+            }
+            if (cfg.maxCount && countByType(type) >= cfg.maxCount) {
+                return { valid: false, reason: "Already constructed" };
             }
             const tile = terrain.getTile(col, row);
             if (!tile) {
@@ -926,6 +955,64 @@
             ctx.restore();
         }
 
+        function drawMassDriver(ctx, x, y, tileSize, isBrownout, zoom, ghost = false) {
+            ctx.save();
+            ctx.translate(x, y);
+
+            // Heavy octagonal anchor pedestal
+            const pr = tileSize * 0.44;
+            if (!ghost) {
+                ctx.fillStyle = "rgba(4, 8, 16, 0.65)";
+                ctx.beginPath();
+                ctx.arc(5, 6, pr, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.fillStyle = "#1e293b";
+            ctx.strokeStyle = isBrownout ? "#f87171" : "rgba(56, 189, 248, 0.85)";
+            ctx.lineWidth = Math.max(1.2, 1.8 / zoom);
+            ctx.beginPath();
+            ctx.arc(0, 0, pr, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            // Angled twin electromagnetic accelerator launch rails pointing NE
+            ctx.rotate(-Math.PI * 0.25);
+
+            if (!ghost) {
+                ctx.fillStyle = "rgba(4, 8, 16, 0.55)";
+                ctx.fillRect(-26, -7, 62, 20);
+            }
+
+            ctx.fillStyle = "#334155";
+            ctx.fillRect(-28, -11, 60, 22);
+            ctx.strokeStyle = "#cbd5e1";
+            ctx.lineWidth = Math.max(0.8, 1 / zoom);
+            ctx.strokeRect(-28, -11, 60, 22);
+
+            // Twin glowing rail accelerator tracks
+            ctx.fillStyle = isBrownout ? "#7f1d1d" : "#0ea5e9";
+            ctx.fillRect(-25, -7.5, 54, 3);
+            ctx.fillRect(-25, 4.5, 54, 3);
+
+            // Capacitor coil ribs
+            ctx.fillStyle = "#94a3b8";
+            for (let rx = -20; rx <= 22; rx += 10) {
+                ctx.fillRect(rx, -10, 3, 20);
+            }
+
+            // Seated cargo pod nose inside breech
+            ctx.fillStyle = "#f8fafc";
+            ctx.beginPath();
+            ctx.moveTo(6, 0);
+            ctx.lineTo(-8, -3.5);
+            ctx.lineTo(-8, 3.5);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.restore();
+        }
+
         function drawStructureByType(ctx, type, x, y, tileSize, stateInfo, zoom, ghost = false) {
             if (type === BUILDING_TYPES.SOLAR_PANEL) {
                 drawSolarPanel(ctx, x, y, tileSize, stateInfo.sunlight, zoom, ghost, stateInfo.dust || 0);
@@ -937,6 +1024,8 @@
                 drawIceRefinery(ctx, x, y, tileSize, stateInfo.active, stateInfo.isBrownout, zoom, ghost);
             } else if (type === BUILDING_TYPES.CHARGING_PAD) {
                 drawChargingPad(ctx, x, y, tileSize, stateInfo.active, stateInfo.isBrownout, zoom, ghost);
+            } else if (type === BUILDING_TYPES.MASS_DRIVER) {
+                drawMassDriver(ctx, x, y, tileSize, stateInfo.isBrownout, zoom, ghost);
             }
         }
 
@@ -1279,7 +1368,7 @@
         }
 
         function getCounts() {
-            const counts = { total: buildings.length, solar: 0, battery: 0, smelter: 0, refinery: 0, chargingPad: 0 };
+            const counts = { total: buildings.length, solar: 0, battery: 0, smelter: 0, refinery: 0, chargingPad: 0, massDriver: 0 };
             for (let i = 0; i < buildings.length; i++) {
                 const t = buildings[i].type;
                 if (t === BUILDING_TYPES.SOLAR_PANEL) counts.solar++;
@@ -1287,6 +1376,7 @@
                 else if (t === BUILDING_TYPES.ORE_SMELTER) counts.smelter++;
                 else if (t === BUILDING_TYPES.ICE_REFINERY) counts.refinery++;
                 else if (t === BUILDING_TYPES.CHARGING_PAD) counts.chargingPad++;
+                else if (t === BUILDING_TYPES.MASS_DRIVER) counts.massDriver++;
             }
             return counts;
         }

@@ -17,6 +17,7 @@
     <script src="js/pathfinding.js" defer></script>
     <script src="js/particles.js" defer></script>
     <script src="js/hazards.js" defer></script>
+    <script src="js/massDriver.js" defer></script>
     <script src="js/robot.js" defer></script>
     <script src="js/main.js" defer></script>
 </head>
@@ -79,6 +80,7 @@
                         <span id="pwr-bat-pct" class="power-val">72%</span>
                     </span>
                     <span id="day-phase-badge" class="day-phase-badge">SOL 1 • DAY</span>
+                    <span id="quota-badge" class="quota-badge">PODS 0/3</span>
                     <span id="brownout-badge" class="brownout-badge hidden">BROWNOUT</span>
                 </div>
                 <div id="hud-meta" class="hud-meta">MISSION 00:00.0 | ZOOM 100% | WASD/MMB PAN</div>
@@ -113,6 +115,14 @@
                 <button type="button" class="build-btn" data-action="spawn-maint" title="Deploy Maintenance Bot (7)">
                     <span class="build-btn-title">[7] +Maint</span>
                     <span class="build-btn-meta">16 MTL • Repair</span>
+                </button>
+                <button type="button" class="build-btn build-btn-mega" data-build="MASS_DRIVER" title="Place Mass Driver Megastructure (8)">
+                    <span class="build-btn-title">[8] Mass Driver</span>
+                    <span class="build-btn-meta">45 MTL + 20 FUEL</span>
+                </button>
+                <button type="button" id="launch-pod-btn" class="build-btn build-btn-mega hidden" data-action="launch-pod" title="Launch Cargo Pod (U): 20 MTL + 15 FUEL + 48kW Surge">
+                    <span class="build-btn-title">[U] Launch Pod</span>
+                    <span class="build-btn-meta">20 MTL + 15 FUEL</span>
                 </button>
                 <button type="button" class="btn btn-ghost" data-action="cancel-build" title="Cancel placement (Esc / Right-Click)">
                     Cancel
@@ -149,9 +159,9 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 20 // Micrometeoroid Hazards</p>
+                <p class="eyebrow">Phase 21 // Mass Driver &amp; Victory Quota</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Periodic meteoroid strikes leave scorch marks, damage hulls, and shake the camera. Press F to test.</p>
+                <p class="panel-subtitle">Build the [8] Mass Driver &amp; launch 3 cargo pods (20 MTL + 15 FUEL + 48kW surge) to win.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>
@@ -168,10 +178,10 @@
                 </div>
             </section>
 
-            <!-- GAMEOVER overlay -->
+            <!-- GAMEOVER / VICTORY overlay -->
             <section id="panel-gameover" class="state-panel state-card hidden" aria-label="Game over screen">
-                <p class="eyebrow eyebrow-danger">Mission Terminated</p>
-                <h2 class="panel-heading">Game Over</h2>
+                <p id="gameover-eyebrow" class="eyebrow eyebrow-danger">Mission Terminated</p>
+                <h2 id="gameover-heading" class="panel-heading">Game Over</h2>
                 <p id="gameover-summary" class="panel-subtitle">Session time: 00:00.0</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="restart">Play Again</button>

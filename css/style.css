@@ -339,6 +339,37 @@ body {
     color: var(--text-secondary);
 }
 
+.build-btn-mega {
+    border-color: rgba(56, 189, 248, 0.52);
+    background: rgba(12, 34, 64, 0.72);
+}
+
+.build-btn-mega.is-ready {
+    border-color: #38bdf8;
+    background: rgba(3, 105, 161, 0.45);
+    box-shadow: 0 0 16px rgba(56, 189, 248, 0.35);
+}
+
+.quota-badge {
+    padding: 0.14rem 0.46rem;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.18);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #bae6fd;
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+
+.eyebrow-victory {
+    color: #34d399;
+}
+
+.state-card.is-victory {
+    border-color: rgba(52, 211, 153, 0.65);
+    box-shadow: 0 24px 68px rgba(16, 185, 129, 0.25);
+}
+
 .state-panel {
     display: flex;
     flex-direction: column;
