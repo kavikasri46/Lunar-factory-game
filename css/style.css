@@ -807,9 +807,25 @@ body {
     transform: translateY(1px);
 }
 
+.btn:hover {
+    transform: translateY(-1px);
+}
+
 .btn:focus-visible {
     outline: 2px solid var(--accent-hover);
     outline-offset: 2px;
+}
+
+.build-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 16px rgba(56, 189, 248, 0.24);
+}
+
+.mfg-btn:hover:not(:disabled),
+.prio-btn:hover,
+.ovl-btn:hover,
+.unit-row:hover {
+    transform: translateY(-1px);
 }
 
 .btn-primary {

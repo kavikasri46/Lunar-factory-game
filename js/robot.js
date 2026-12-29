@@ -711,7 +711,7 @@
             return { x: forceX, y: forceY };
         }
 
-        followPath(finalTargetX, finalTargetY, dt, terrain, trackSystem = null, depot = null, robots = null) {
+        followPath(finalTargetX, finalTargetY, dt, terrain, trackSystem = null, depot = null, robots = null, particles = null) {
             let waypointX = finalTargetX;
             let waypointY = finalTargetY;
 
@@ -729,11 +729,11 @@
                 }
             }
 
-            this.steerToward(waypointX, waypointY, dt, terrain, trackSystem, depot, robots);
+            this.steerToward(waypointX, waypointY, dt, terrain, trackSystem, depot, robots, particles);
             return Math.hypot(finalTargetX - this.position.x, finalTargetY - this.position.y);
         }
 
-        steerToward(targetX, targetY, dt, terrain, trackSystem = null, depot = null, robots = null) {
+        steerToward(targetX, targetY, dt, terrain, trackSystem = null, depot = null, robots = null, particles = null) {
             const dx = targetX - this.position.x;
             const dy = targetY - this.position.y;
             const dist = Math.hypot(dx, dy);
@@ -796,6 +796,14 @@
                     this.trackDistanceAccum %= this.trackSpacing;
                     if (!onDepotSlab) {
                         trackSystem.addTrackPair(this.position.x, this.position.y, this.heading, 7.6);
+                        if (particles && typeof particles.spawnDustPuff === "function" && Math.random() < 0.55) {
+                            const backX = this.position.x - Math.cos(this.heading) * 9;
+                            const backY = this.position.y - Math.sin(this.heading) * 9;
+                            const perpX = -Math.sin(this.heading) * 7.2;
+                            const perpY = Math.cos(this.heading) * 7.2;
+                            particles.spawnDustPuff(backX + perpX, backY + perpY, this.heading);
+                            particles.spawnDustPuff(backX - perpX, backY - perpY, this.heading);
+                        }
                     }
                 }
             }
@@ -980,7 +988,7 @@
                     return true;
                 }
 
-                const remainingDist = this.followPath(b.x, b.y, dt, terrain, tracks, depot, robots);
+                const remainingDist = this.followPath(b.x, b.y, dt, terrain, tracks, depot, robots, particles);
                 if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                     return true;
                 }
@@ -1180,7 +1188,7 @@
                     return true;
                 }
 
-                const remainingDist = this.followPath(tx, ty, dt, terrain, tracks, depot, robots);
+                const remainingDist = this.followPath(tx, ty, dt, terrain, tracks, depot, robots, particles);
                 if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                     return true;
                 }
@@ -1399,7 +1407,7 @@
                         );
                     }
 
-                    const remainingDist = this.followPath(tx, ty, dt, terrain, tracks, depot, robots);
+                    const remainingDist = this.followPath(tx, ty, dt, terrain, tracks, depot, robots, particles);
                     if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                         break;
                     }
@@ -1540,7 +1548,7 @@
                         );
                     }
 
-                    const remainingDist = this.followPath(station.x, station.y, dt, terrain, tracks, depot, robots);
+                    const remainingDist = this.followPath(station.x, station.y, dt, terrain, tracks, depot, robots, particles);
                     if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                         break;
                     }

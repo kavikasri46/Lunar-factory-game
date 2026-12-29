@@ -15,6 +15,7 @@
     const {
         GAME_STATES,
         createStateManager,
+        createAudioEngine,
         createCamera,
         TERRAIN_TYPES,
         createTerrainGrid,
@@ -43,6 +44,9 @@
 
     if (!GAME_STATES || typeof createStateManager !== "function") {
         throw new Error("Lunar Factory: stateManager.js must load before main.js.");
+    }
+    if (typeof createAudioEngine !== "function") {
+        throw new Error("Lunar Factory: audio.js must load before main.js.");
     }
     if (typeof createCamera !== "function") {
         throw new Error("Lunar Factory: camera.js must load before main.js.");
@@ -96,6 +100,7 @@
         quotaBadge: document.getElementById("quota-badge"),
         podPips: Array.from(document.querySelectorAll("#pod-pips .pod-pip")),
         overlayBtns: Array.from(document.querySelectorAll("[data-overlay]")),
+        muteBtn: document.getElementById("mute-btn"),
         brownoutBadge: document.getElementById("brownout-badge"),
         launchPodBtn: document.getElementById("launch-pod-btn"),
         buildToolbar: document.getElementById("build-toolbar"),
@@ -163,6 +168,7 @@
     };
 
     const stateManager = createStateManager(GAME_STATES.TITLE);
+    const audio = createAudioEngine();
     const terrain = createTerrainGrid({ cols: 28, rows: 18, tileSize: 48, seed: 104729 });
     const camera = createCamera({
         worldWidth: terrain.worldWidth,
@@ -184,6 +190,11 @@
         cycleDuration: 120,
         minSunlight: 0.25,
         recoveryThreshold: 0.1,
+        onBrownoutChange: (isBrownout) => {
+            if (isBrownout) {
+                audio.playBrownoutAlarm();
+            }
+        },
     });
     powerGrid.registerSource("depot-solar", 24, "Depot Solar Array", true);
     powerGrid.registerConsumer("depot-core", 12, "Command Depot Core");
@@ -196,12 +207,16 @@
         initialDelay: 10,
         warningDuration: 2.2,
         blastRadius: 48,
+        onImpact: () => {
+            audio.playImpactBoom();
+        },
     });
     const massDriver = createMassDriverManager({
         victoryQuota: 3,
         chargeDuration: 3.2,
         launchSpikeKw: 48,
         onLaunchComplete: () => {
+            audio.playLaunchBoom();
             syncPowerHud();
             syncHudMeta();
         },
@@ -1010,6 +1025,7 @@
                 stopPointerMining();
                 stopCameraDrag();
                 pressedKeys.clear();
+                audio.updateDrillHum(0, true);
             },
             update: (dt) => {
                 state.sessionTime += dt;
@@ -1096,6 +1112,11 @@
                         state.manualSparkTimer = 0;
                     }
                 }
+
+                const activeDrills =
+                    robots.filter((r) => r.state === ROBOT_STATES.MINING).length +
+                    (state.miningNodeId !== null ? 1 : 0);
+                audio.updateDrillHum(activeDrills, false);
 
                 if (state.sessionTime - state.lastHudSync >= 0.1) {
                     state.lastHudSync = state.sessionTime;
@@ -1402,11 +1423,18 @@
         syncHudMeta();
     }
 
+    function syncMuteUi() {
+        if (ui.muteBtn) {
+            ui.muteBtn.textContent = audio.isMuted ? "Muted" : "Audio";
+        }
+    }
+
     function cleanAllEquipment() {
         buildings.cleanAll({ powerGrid, particles });
         for (let i = 0; i < robots.length; i++) {
             robots[i].clean(particles);
         }
+        audio.playCleanPuff();
         syncPowerHud();
         syncHudMeta();
     }
@@ -1445,6 +1473,11 @@
                 break;
             case "clean-all":
                 cleanAllEquipment();
+                break;
+            case "toggle-mute":
+                audio.unlock();
+                audio.toggleMute();
+                syncMuteUi();
                 break;
             case "trigger-meteor":
                 hazards.triggerStrike(terrain, { depot, buildings });
@@ -1517,6 +1550,7 @@
                     particles,
                     robots,
                 });
+                audio.playPlaceClick(res.placed);
                 if (res.placed) {
                     syncInventoryHud();
                     syncPowerHud();
@@ -1544,6 +1578,7 @@
             : null;
         if (clickedBuilding && clickedBuilding.type === BUILDING_TYPES.SOLAR_PANEL && clickedBuilding.dust >= 0.08) {
             buildings.cleanBuilding(clickedBuilding, { powerGrid, particles });
+            audio.playCleanPuff();
             syncPowerHud();
             stopPointerMining();
             return;
@@ -1724,6 +1759,11 @@
             } else if (key === "k") {
                 event.preventDefault();
                 cleanAllEquipment();
+            } else if (key === "v") {
+                event.preventDefault();
+                audio.unlock();
+                audio.toggleMute();
+                syncMuteUi();
             } else if (key === "f") {
                 event.preventDefault();
                 hazards.triggerStrike(terrain, { depot, buildings });
@@ -1795,6 +1835,20 @@
                 fleetPanel.update(robots, inventory, state.selectedRobotId, automationRules);
             },
         });
+
+        window.addEventListener("pointerdown", () => audio.unlock(), { once: true, passive: true });
+        window.addEventListener("keydown", () => audio.unlock(), { once: true });
+
+        document.addEventListener(
+            "pointerenter",
+            (event) => {
+                const target = event.target;
+                if (target && target.closest && target.closest("button")) {
+                    audio.playUiHover();
+                }
+            },
+            true
+        );
 
         document.querySelectorAll("[data-action]").forEach((button) => {
             button.addEventListener("click", () => {
@@ -1905,6 +1959,7 @@
         ROBOT_ROLES,
         Robot,
         stateManager,
+        audio,
         camera,
         terrain,
         resources,

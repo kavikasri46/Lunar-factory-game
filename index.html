@@ -8,6 +8,7 @@
     <title>Lunar Factory</title>
     <link rel="stylesheet" href="css/style.css">
     <script src="js/stateManager.js" defer></script>
+    <script src="js/audio.js" defer></script>
     <script src="js/camera.js" defer></script>
     <script src="js/terrainGrid.js" defer></script>
     <script src="js/resourceNodes.js" defer></script>
@@ -204,6 +205,9 @@
 
             <!-- Top-right quick controls shown during PLAYING -->
             <div id="playing-controls" class="playing-controls hidden">
+                <button type="button" id="mute-btn" class="btn btn-ghost" data-action="toggle-mute" title="Mute / Unmute Audio (V)">
+                    Audio
+                </button>
                 <button type="button" class="btn btn-ghost" data-action="trigger-meteor" title="Trigger micrometeoroid strike (F)">
                     Meteor
                 </button>
@@ -232,9 +236,9 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 23 // High-Contrast HUD &amp; Overlays</p>
+                <p class="eyebrow">Phase 24 // Web Audio &amp; Polish</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Full telemetry HUD with toggleable PWR, ROUTES, and BAT/HP map overlays.</p>
+                <p class="panel-subtitle">Synthesized Web Audio SFX, wheel dust puffs, and crisp UI states. Press V to mute.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>

@@ -1,5 +1,3 @@
-(() => {
-    "use strict";
 
     /**
      * Lightweight ring-buffered particle manager for crisp mining sparks,
@@ -83,6 +81,29 @@
             }
         }
 
+        /**
+         * Emits soft settling lunar regolith dust puffs kicked up behind
+         * moving rover wheels.
+         */
+        function spawnDustPuff(x, y, heading = 0) {
+            const backAngle = heading + Math.PI + (Math.random() - 0.5) * 0.8;
+            const speed = 6 + Math.random() * 14;
+            pushParticle({
+                x: x + (Math.random() - 0.5) * 4,
+                y: y + (Math.random() - 0.5) * 4,
+                vx: Math.cos(backAngle) * speed,
+                vy: Math.sin(backAngle) * speed,
+                life: 0,
+                maxLife: 0.45 + Math.random() * 0.35,
+                size: 2.2 + Math.random() * 2.2,
+                color: "rgba(182, 190, 204, 0.34)",
+                glowColor: "rgba(148, 156, 170, 0.2)",
+                drag: 2.4,
+                gravity: -4,
+                kind: "dust",
+            });
+        }
+
         function update(dt) {
             if (particles.length === 0) {
                 return;
@@ -140,6 +161,12 @@
                     ctx.moveTo(tailX, tailY);
                     ctx.lineTo(p.x, p.y);
                     ctx.stroke();
+                } else if (p.kind === "dust") {
+                    ctx.globalAlpha = alpha * 0.65;
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.size * (1 + t * 1.15), 0, Math.PI * 2);
+                    ctx.fill();
                 } else {
                     ctx.globalAlpha = alpha * 0.9;
                     ctx.fillStyle = p.color;
@@ -158,6 +185,7 @@
             },
             spawnSparks,
             spawnUnloadBurst,
+            spawnDustPuff,
             update,
             clear,
             render,
