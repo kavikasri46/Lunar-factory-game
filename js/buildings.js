@@ -41,7 +41,7 @@
             hotkey: "2",
             cost: Object.freeze({ metal: 12 }),
             solarOutput: 0,
-            batteryBonus: 80,
+            batteryBonus: 90,
             demand: 0,
             color: "#34d399",
             accent: "#6ee7b7",
@@ -613,9 +613,9 @@
                 const b = buildings[i];
                 const cfg = BUILDING_CONFIG[b.type];
 
-                // Gradual lunar dust coating on exposed solar panels
+                // Gradual lunar dust coating on exposed solar panels (medium difficulty rate)
                 if (cfg.solarOutput > 0) {
-                    b.dust = Math.min(1, b.dust + dt * 0.011);
+                    b.dust = Math.min(1, b.dust + dt * 0.0065);
                     b.efficiency = 1 - b.dust * 0.6; // down to 40% when heavily dust-coated
                     if (powerGrid && typeof powerGrid.setSourceEfficiency === "function") {
                         powerGrid.setSourceEfficiency(`bld-${b.id}`, b.efficiency);
@@ -1383,6 +1383,64 @@
             return counts;
         }
 
+        function restoreAll(savedBuildings, terrain, powerGrid) {
+            clear(powerGrid);
+            if (!Array.isArray(savedBuildings) || !terrain) {
+                return false;
+            }
+            let maxId = 0;
+            for (let i = 0; i < savedBuildings.length; i++) {
+                const s = savedBuildings[i];
+                const cfg = s && BUILDING_CONFIG[s.type];
+                if (!cfg) {
+                    continue;
+                }
+                const id = Number(s.id) || nextId++;
+                if (id > maxId) maxId = id;
+                const rect = terrain.tileToWorld(Number(s.col) || 0, Number(s.row) || 0);
+                const dust = Math.min(1, Math.max(0, Number(s.dust) || 0));
+                const efficiency = cfg.solarOutput > 0 ? 1 - dust * 0.6 : 1;
+                const b = {
+                    id,
+                    type: s.type,
+                    col: Number(s.col) || 0,
+                    row: Number(s.row) || 0,
+                    x: rect.x + rect.size * 0.5,
+                    y: rect.y + rect.size * 0.5,
+                    cycleTimer: Math.max(0, Number(s.cycleTimer) || 0),
+                    cycleProgress: cfg.cycleDuration ? Math.min(1, (Number(s.cycleTimer) || 0) / cfg.cycleDuration) : 0,
+                    active: false,
+                    maxHealth: 100,
+                    health: Math.min(100, Math.max(1, Number(s.health) || 100)),
+                    dust,
+                    efficiency,
+                    inputBuffer: Math.max(0, Number(s.inputBuffer) || 0),
+                    altInputBuffer: Math.max(0, Number(s.altInputBuffer) || 0),
+                    outputBuffer: Math.max(0, Number(s.outputBuffer) || 0),
+                    inputCapacity: cfg.inputCapacity || 0,
+                    outputCapacity: cfg.outputCapacity || 0,
+                    activeRecipe: s.activeRecipe || cfg.inputKey || null,
+                    backlogged: false,
+                };
+                buildings.push(b);
+                byTile.set(tileKey(b.col, b.row), b);
+                if (powerGrid) {
+                    if (cfg.solarOutput > 0) {
+                        powerGrid.registerSource(`bld-${b.id}`, cfg.solarOutput, cfg.label, true);
+                        if (typeof powerGrid.setSourceEfficiency === "function") {
+                            powerGrid.setSourceEfficiency(`bld-${b.id}`, efficiency);
+                        }
+                    }
+                    if (cfg.demand > 0) {
+                        powerGrid.registerConsumer(`bld-${b.id}`, cfg.demand, cfg.label);
+                    }
+                }
+            }
+            nextId = maxId + 1;
+            syncPowerGrid(powerGrid);
+            return true;
+        }
+
         return Object.freeze({
             get list() {
                 return buildings;
@@ -1402,6 +1460,7 @@
             canPlace,
             place,
             removeAt,
+            restoreAll,
             clear,
             update,
             render,

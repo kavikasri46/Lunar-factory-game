@@ -245,6 +245,26 @@
             }
         }
 
+        function restoreState(saved) {
+            if (!saved) {
+                return false;
+            }
+            if (Number.isFinite(saved.cycleTime)) {
+                cycleTime = Math.max(0, saved.cycleTime % cycleDuration);
+            }
+            if (Number.isFinite(saved.dayCount)) {
+                dayCount = Math.max(1, Math.floor(saved.dayCount));
+            }
+            if (Number.isFinite(saved.storedEnergy)) {
+                storedEnergy = Math.min(batteryCapacity, Math.max(0, saved.storedEnergy));
+            }
+            solarOverride = null;
+            forcedLoad = 0;
+            recalculate();
+            isBrownout = storedEnergy <= 0 && netFlow < 0;
+            return true;
+        }
+
         function reset(nextInitialBattery) {
             cycleTime = 0;
             totalCycleTime = 0;
@@ -358,6 +378,7 @@
             setForcedLoad,
             skipToNextPhase,
             update,
+            restoreState,
             reset,
             getSnapshot,
         });

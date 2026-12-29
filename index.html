@@ -8,6 +8,7 @@
     <title>Lunar Factory</title>
     <link rel="stylesheet" href="css/style.css">
     <script src="js/stateManager.js" defer></script>
+    <script src="js/saveSystem.js" defer></script>
     <script src="js/audio.js" defer></script>
     <script src="js/camera.js" defer></script>
     <script src="js/terrainGrid.js" defer></script>
@@ -205,6 +206,9 @@
 
             <!-- Top-right quick controls shown during PLAYING -->
             <div id="playing-controls" class="playing-controls hidden">
+                <button type="button" id="save-btn" class="btn btn-ghost" data-action="save-game" title="Save Mission to localStorage (Ctrl+S)">
+                    Save
+                </button>
                 <button type="button" id="mute-btn" class="btn btn-ghost" data-action="toggle-mute" title="Mute / Unmute Audio (V)">
                     Audio
                 </button>
@@ -236,11 +240,12 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 24 // Web Audio &amp; Polish</p>
+                <p class="eyebrow">Lunar Factory // Complete Edition</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Synthesized Web Audio SFX, wheel dust puffs, and crisp UI states. Press V to mute.</p>
+                <p class="panel-subtitle">Mine, refine, power through lunar nights, and launch 3 Mass Driver pods. Auto-save enabled.</p>
                 <div class="panel-actions">
-                    <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
+                    <button type="button" id="continue-btn" class="btn btn-primary hidden" data-action="continue">Continue</button>
+                    <button type="button" class="btn btn-primary" data-action="play">New Mission</button>
                 </div>
             </section>
 

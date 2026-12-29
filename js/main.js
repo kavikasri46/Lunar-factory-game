@@ -15,6 +15,7 @@
     const {
         GAME_STATES,
         createStateManager,
+        createSaveSystem,
         createAudioEngine,
         createCamera,
         TERRAIN_TYPES,
@@ -44,6 +45,9 @@
 
     if (!GAME_STATES || typeof createStateManager !== "function") {
         throw new Error("Lunar Factory: stateManager.js must load before main.js.");
+    }
+    if (typeof createSaveSystem !== "function") {
+        throw new Error("Lunar Factory: saveSystem.js must load before main.js.");
     }
     if (typeof createAudioEngine !== "function") {
         throw new Error("Lunar Factory: audio.js must load before main.js.");
@@ -101,6 +105,8 @@
         podPips: Array.from(document.querySelectorAll("#pod-pips .pod-pip")),
         overlayBtns: Array.from(document.querySelectorAll("[data-overlay]")),
         muteBtn: document.getElementById("mute-btn"),
+        saveBtn: document.getElementById("save-btn"),
+        continueBtn: document.getElementById("continue-btn"),
         brownoutBadge: document.getElementById("brownout-badge"),
         launchPodBtn: document.getElementById("launch-pod-btn"),
         buildToolbar: document.getElementById("build-toolbar"),
@@ -127,12 +133,13 @@
     const MAX_DELTA_SECONDS = 0.05;
     const STAR_COUNT = 180;
     const INITIAL_INVENTORY = Object.freeze({
-        [INVENTORY_KEYS.REGOLITH]: 0,
-        [INVENTORY_KEYS.ORE]: 0,
-        [INVENTORY_KEYS.ICE]: 0,
-        [INVENTORY_KEYS.METAL]: 25,
-        [INVENTORY_KEYS.FUEL]: 50,
+        [INVENTORY_KEYS.REGOLITH]: 10,
+        [INVENTORY_KEYS.ORE]: 10,
+        [INVENTORY_KEYS.ICE]: 10,
+        [INVENTORY_KEYS.METAL]: 32,
+        [INVENTORY_KEYS.FUEL]: 20,
     });
+    const AUTO_SAVE_INTERVAL = 12;
 
     const viewport = {
         width: 0,
@@ -150,6 +157,9 @@
         sessionTime: 0,
         lastTimestamp: 0,
         lastHudSync: 0,
+        autoSaveTimer: 0,
+        saveToastTimer: 0,
+        loadingFromSave: false,
         fps: 0,
         rafId: 0,
         isRunning: false,
@@ -168,6 +178,7 @@
     };
 
     const stateManager = createStateManager(GAME_STATES.TITLE);
+    const saveSystem = createSaveSystem();
     const audio = createAudioEngine();
     const terrain = createTerrainGrid({ cols: 28, rows: 18, tileSize: 48, seed: 104729 });
     const camera = createCamera({
@@ -185,10 +196,10 @@
     const inventory = createInventory(INITIAL_INVENTORY);
     const depot = createCommandDepot(terrain, { unloadRadiusTiles: 3.2 });
     const powerGrid = createPowerGrid({
-        batteryCapacity: 120,
-        initialBattery: 86,
-        cycleDuration: 120,
-        minSunlight: 0.25,
+        batteryCapacity: 160,
+        initialBattery: 135,
+        cycleDuration: 96,
+        minSunlight: 0,
         recoveryThreshold: 0.1,
         onBrownoutChange: (isBrownout) => {
             if (isBrownout) {
@@ -196,15 +207,15 @@
             }
         },
     });
-    powerGrid.registerSource("depot-solar", 24, "Depot Solar Array", true);
-    powerGrid.registerConsumer("depot-core", 12, "Command Depot Core");
+    powerGrid.registerSource("depot-solar", 28, "Depot Solar Array", true);
+    powerGrid.registerConsumer("depot-core", 10, "Command Depot Core");
     const buildings = createBuildingManager();
     const pathfinder = createPathfinder();
     const particles = createParticleSystem({ maxParticles: 420 });
     const hazards = createHazardManager({
-        minInterval: 14,
-        maxInterval: 22,
-        initialDelay: 10,
+        minInterval: 20,
+        maxInterval: 30,
+        initialDelay: 18,
         warningDuration: 2.2,
         blastRadius: 48,
         onImpact: () => {
@@ -709,6 +720,115 @@
         render();
     }
 
+    function syncContinueButton() {
+        if (ui.continueBtn) {
+            ui.continueBtn.classList.toggle("hidden", !saveSystem.hasSave());
+        }
+    }
+
+    function saveGame(showFeedback = true) {
+        const ok = saveSystem.save({
+            terrain,
+            resources,
+            buildings,
+            inventory,
+            powerGrid,
+            robots,
+            massDriver,
+            hazards,
+            automationRules,
+            sessionTime: state.sessionTime,
+        });
+        syncContinueButton();
+        if (showFeedback && ok && ui.saveBtn) {
+            ui.saveBtn.textContent = "Saved";
+            state.saveToastTimer = 1.4;
+        }
+        return ok;
+    }
+
+    function loadSavedGame() {
+        const data = saveSystem.load();
+        if (!data) {
+            return false;
+        }
+
+        stopPointerMining();
+        stopCameraDrag();
+        setBuildMode(null);
+        pressedKeys.clear();
+        resources.stopAllMining();
+        tireTracks.clear();
+        particles.clear();
+        hazards.clear();
+
+        if (data.terrain && Number.isFinite(data.terrain.seed)) {
+            terrain.regenerate(data.terrain.seed);
+        }
+        if (Array.isArray(data.resources)) {
+            resources.restoreNodes(data.resources);
+        } else {
+            resources.generate(terrain);
+        }
+
+        buildings.restoreAll(data.buildings || [], terrain, powerGrid);
+        inventory.reset(data.inventory || INITIAL_INVENTORY);
+        powerGrid.restoreState(data.powerGrid);
+        massDriver.syncWithBuildings(buildings, powerGrid);
+        massDriver.restoreProgress(data.massDriver);
+
+        if (data.automationRules) {
+            automationRules.resourcePriority = data.automationRules.resourcePriority || "AUTO";
+            automationRules.autoRepair = data.automationRules.autoRepair !== false;
+            automationRules.autoClean = data.automationRules.autoClean !== false;
+        }
+
+        if (Array.isArray(data.robots) && data.robots.length > 0) {
+            robots = data.robots.map((r) => {
+                const bot = new Robot({
+                    id: r.id,
+                    name: r.name,
+                    role: r.role,
+                    x: r.x,
+                    y: r.y,
+                    heading: r.heading,
+                    battery: r.battery,
+                    maxBattery: r.maxBattery,
+                    health: r.health,
+                    maxHealth: r.maxHealth,
+                    dust: r.dust || 0,
+                    preferredResource: r.preferredResource || null,
+                    autoDispatch: true,
+                });
+                if (r.cargo && r.cargo.amount > 0 && r.cargo.type) {
+                    bot.cargo.type = r.cargo.type;
+                    bot.cargo.amount = r.cargo.amount;
+                }
+                bot.tripsCompleted = r.tripsCompleted || 0;
+                bot.totalDeposited = r.totalDeposited || 0;
+                bot.repairedCount = r.repairedCount || 0;
+                bot.cleanedCount = r.cleanedCount || 0;
+                if (r.state === "BROKEN") {
+                    bot.breakDown("Damaged", resources);
+                }
+                return bot;
+            });
+        } else {
+            spawnStarterRobots();
+        }
+
+        state.sessionTime = Number(data.sessionTime) || 0;
+        state.selectedRobotId = null;
+        state.hoveredRobotId = null;
+        state.loadingFromSave = true;
+        camera.reset();
+        syncInventoryHud();
+        syncPowerHud();
+        syncHudMeta();
+        fleetPanel.update(robots, inventory, state.selectedRobotId, automationRules);
+        return true;
+    }
+
     function resetSession() {
         stopPointerMining();
         stopCameraDrag();
@@ -719,8 +839,9 @@
         massDriver.reset(powerGrid);
         hazards.clear();
         state.sessionTime = 0;
+        state.autoSaveTimer = 0;
         inventory.reset(INITIAL_INVENTORY);
-        powerGrid.reset(86);
+        powerGrid.reset(135);
         resources.generate(terrain);
         spawnStarterRobots();
         camera.reset();
@@ -999,10 +1120,10 @@
     function registerGameStates() {
         stateManager.registerHandler(GAME_STATES.TITLE, {
             onEnter: () => {
-                resetSession();
                 state.hoveredTile = null;
                 state.hoveredWorld = null;
                 state.hoveredRobotId = null;
+                syncContinueButton();
             },
             update: (dt) => {
                 depot.update(dt);
@@ -1014,11 +1135,14 @@
 
         stateManager.registerHandler(GAME_STATES.PLAYING, {
             onEnter: (prevState) => {
-                if (prevState === GAME_STATES.TITLE || prevState === GAME_STATES.GAMEOVER) {
+                if (state.loadingFromSave) {
+                    state.loadingFromSave = false;
+                } else if (prevState === GAME_STATES.TITLE || prevState === GAME_STATES.GAMEOVER) {
                     resetSession();
                 }
                 updateHoveredTile();
                 syncInventoryHud();
+                syncPowerHud();
                 syncHudMeta();
             },
             onExit: () => {
@@ -1117,6 +1241,19 @@
                     robots.filter((r) => r.state === ROBOT_STATES.MINING).length +
                     (state.miningNodeId !== null ? 1 : 0);
                 audio.updateDrillHum(activeDrills, false);
+
+                if (state.saveToastTimer > 0) {
+                    state.saveToastTimer = Math.max(0, state.saveToastTimer - dt);
+                    if (state.saveToastTimer === 0 && ui.saveBtn) {
+                        ui.saveBtn.textContent = "Save";
+                    }
+                }
+
+                state.autoSaveTimer += dt;
+                if (state.autoSaveTimer >= AUTO_SAVE_INTERVAL) {
+                    state.autoSaveTimer = 0;
+                    saveGame(false);
+                }
 
                 if (state.sessionTime - state.lastHudSync >= 0.1) {
                     state.lastHudSync = state.sessionTime;
@@ -1444,7 +1581,18 @@
             case "play":
             case "resume":
             case "restart":
+                state.loadingFromSave = false;
                 stateManager.transition(GAME_STATES.PLAYING);
+                break;
+            case "continue":
+                if (loadSavedGame()) {
+                    stateManager.transition(GAME_STATES.PLAYING);
+                } else {
+                    stateManager.transition(GAME_STATES.PLAYING);
+                }
+                break;
+            case "save-game":
+                saveGame(true);
                 break;
             case "pause":
                 stateManager.transition(GAME_STATES.PAUSED);
@@ -1688,6 +1836,11 @@
         }
 
         if (current === GAME_STATES.PLAYING) {
+            if ((event.ctrlKey || event.metaKey) && key === "s") {
+                event.preventDefault();
+                saveGame(true);
+                return;
+            }
             if (key === "1") {
                 event.preventDefault();
                 setBuildMode(
@@ -1930,6 +2083,9 @@
 
         document.addEventListener("visibilitychange", () => {
             if (document.hidden) {
+                if (stateManager.current === GAME_STATES.PLAYING) {
+                    saveGame(false);
+                }
                 pressedKeys.clear();
                 stopCameraDrag();
                 stopPointerMining();
@@ -1937,11 +2093,18 @@
                 state.lastTimestamp = performance.now();
             }
         });
+
+        window.addEventListener("beforeunload", () => {
+            if (stateManager.current === GAME_STATES.PLAYING) {
+                saveGame(false);
+            }
+        });
     }
 
     function init() {
         syncInventoryHud();
         syncPowerHud();
+        syncContinueButton();
         registerGameStates();
         bindEvents();
         resizeCanvas(true);
@@ -1959,6 +2122,7 @@
         ROBOT_ROLES,
         Robot,
         stateManager,
+        saveSystem,
         audio,
         camera,
         terrain,

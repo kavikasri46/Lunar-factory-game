@@ -344,6 +344,20 @@
             ctx.restore();
         }
 
+        function restoreProgress(saved) {
+            if (!saved) {
+                return false;
+            }
+            podsLaunched = Math.max(0, Math.floor(Number(saved.podsLaunched) || 0));
+            victoryTriggered = Boolean(saved.isVictory) || podsLaunched >= victoryQuota;
+            if (victoryTriggered) {
+                state = LAUNCH_STATES.VICTORY;
+            } else if (buildingId !== null) {
+                state = LAUNCH_STATES.IDLE;
+            }
+            return true;
+        }
+
         function reset(powerGrid) {
             setPowerSpike(powerGrid, false);
             state = LAUNCH_STATES.NOT_BUILT;
@@ -403,6 +417,7 @@
             startLaunch,
             update,
             renderGlowAndPods,
+            restoreProgress,
             reset,
             getSnapshot,
         });

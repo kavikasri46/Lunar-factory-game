@@ -25,14 +25,14 @@
             colorMid: "#eab308",
             colorDark: "#a16207",
             rgb: "250, 204, 21",
-            speed: 88,
+            speed: 90,
             turnRate: 6.2,
             maxBattery: 100,
             cargoCapacity: 36,
-            mineRate: 20,
-            moveDrainRate: 2.6,
-            mineDrainRate: 3.8,
-            chargeRate: 30,
+            mineRate: 18,
+            moveDrainRate: 2.2,
+            mineDrainRate: 3.2,
+            chargeRate: 32,
         }),
         [ROBOT_ROLES.MINER]: Object.freeze({
             label: "Miner",
@@ -1304,16 +1304,16 @@
             this.animTime += dt;
             this.timeInState += dt;
 
-            // Accumulate lunar dust on active rovers (moving/mining), wash clean while charging at pads/depot
+            // Accumulate lunar dust on active rovers (medium difficulty rate), wash clean while charging
             if (
                 this.state === ROBOT_STATES.MOVING_TO_MINE ||
                 this.state === ROBOT_STATES.RETURNING
             ) {
-                this.dust = Math.min(1, this.dust + dt * 0.014);
+                this.dust = Math.min(1, this.dust + dt * 0.009);
             } else if (this.state === ROBOT_STATES.MINING && this.role !== ROBOT_ROLES.MAINTENANCE) {
-                this.dust = Math.min(1, this.dust + dt * 0.022);
+                this.dust = Math.min(1, this.dust + dt * 0.015);
             } else if (this.state === ROBOT_STATES.CHARGING && this.dust > 0) {
-                this.dust = Math.max(0, this.dust - dt * 0.14);
+                this.dust = Math.max(0, this.dust - dt * 0.16);
             }
 
             // Dedicated maintenance AI for MAINTENANCE archetype

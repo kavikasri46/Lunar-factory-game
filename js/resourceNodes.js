@@ -637,11 +637,53 @@
             }
         }
 
+        function restoreNodes(savedNodes) {
+            if (!Array.isArray(savedNodes)) {
+                return false;
+            }
+            clear();
+            let maxId = 0;
+            for (let i = 0; i < savedNodes.length; i++) {
+                const s = savedNodes[i];
+                if (!s || !RESOURCE_META[s.type]) {
+                    continue;
+                }
+                const id = Number(s.id) || nextNodeId++;
+                if (id > maxId) maxId = id;
+                const maxAmount = Math.max(0, Number(s.maxAmount) || 100);
+                const amount = Math.min(maxAmount, Math.max(0, Number(s.amount) || 0));
+                const node = {
+                    id,
+                    type: s.type,
+                    col: Number(s.col) || 0,
+                    row: Number(s.row) || 0,
+                    amount,
+                    maxAmount,
+                    depleted: Boolean(s.depleted) || amount <= 0,
+                    heldActive: false,
+                    miningTimer: 0,
+                    pulsePhase: (id * 1.37) % (Math.PI * 2),
+                    get activeMining() {
+                        return !this.depleted && (this.heldActive || this.miningTimer > 0);
+                    },
+                    get ratio() {
+                        return this.maxAmount > 0 ? Math.max(0, this.amount / this.maxAmount) : 0;
+                    },
+                };
+                nodes.push(node);
+                nodeByTileKey.set(tileKey(node.col, node.row), node);
+                nodeById.set(node.id, node);
+            }
+            nextNodeId = maxId + 1;
+            return true;
+        }
+
         return Object.freeze({
             get nodes() {
                 return nodes;
             },
             generate,
+            restoreNodes,
             getNodeAt,
             getNodeById: (id) => nodeById.get(id) || null,
             getMeta: (type) => RESOURCE_META[type],
