@@ -11,17 +11,36 @@
     });
 
     const ROBOT_ROLES = Object.freeze({
+        HARVESTER: "HARVESTER",
         MINER: "MINER",
         SCOUT: "SCOUT",
         HAULER: "HAULER",
     });
 
     const ROBOT_ROLE_CONFIG = Object.freeze({
+        [ROBOT_ROLES.HARVESTER]: Object.freeze({
+            label: "Harvester",
+            color: "#facc15",
+            colorMid: "#eab308",
+            colorDark: "#a16207",
+            rgb: "250, 204, 21",
+            speed: 88,
+            turnRate: 6.2,
+            maxBattery: 100,
+            cargoCapacity: 36,
+            mineRate: 20,
+            moveDrainRate: 2.1,
+            mineDrainRate: 3.1,
+            chargeRate: 30,
+        }),
         [ROBOT_ROLES.MINER]: Object.freeze({
             label: "Miner",
             color: "#f59e0b",
+            colorMid: "#d97706",
+            colorDark: "#92400e",
             rgb: "245, 158, 11",
             speed: 86,
+            turnRate: 5.8,
             maxBattery: 100,
             cargoCapacity: 35,
             mineRate: 20,
@@ -32,8 +51,11 @@
         [ROBOT_ROLES.SCOUT]: Object.freeze({
             label: "Scout",
             color: "#38bdf8",
+            colorMid: "#0ea5e9",
+            colorDark: "#0369a1",
             rgb: "56, 189, 248",
             speed: 132,
+            turnRate: 8.5,
             maxBattery: 85,
             cargoCapacity: 18,
             mineRate: 13,
@@ -44,8 +66,11 @@
         [ROBOT_ROLES.HAULER]: Object.freeze({
             label: "Hauler",
             color: "#a78bfa",
+            colorMid: "#8b5cf6",
+            colorDark: "#5b21b6",
             rgb: "167, 139, 250",
             speed: 74,
+            turnRate: 4.5,
             maxBattery: 120,
             cargoCapacity: 60,
             mineRate: 11,
@@ -95,47 +120,144 @@
     const STATE_BADGE_COLORS = Object.freeze({
         [ROBOT_STATES.IDLE]: "#94a3b8",
         [ROBOT_STATES.MOVING_TO_MINE]: "#38bdf8",
-        [ROBOT_STATES.MINING]: "#f59e0b",
+        [ROBOT_STATES.MINING]: "#facc15",
         [ROBOT_STATES.RETURNING]: "#34d399",
         [ROBOT_STATES.CHARGING]: "#60a5fa",
         [ROBOT_STATES.BROKEN]: "#f87171",
     });
 
+    function normalizeAngle(angle) {
+        let a = angle;
+        while (a > Math.PI) a -= Math.PI * 2;
+        while (a < -Math.PI) a += Math.PI * 2;
+        return a;
+    }
+
+    function rotateToward(current, target, maxStep) {
+        const diff = normalizeAngle(target - current);
+        if (Math.abs(diff) <= maxStep) {
+            return target;
+        }
+        return normalizeAngle(current + Math.sign(diff) * maxStep);
+    }
+
+    /**
+     * Lightweight ring-buffered tire track trail renderer leaving subtle,
+     * fading dual rover wheel imprints in the lunar regolith dust.
+     *
+     * @param {{ maxMarks?: number, fadeDuration?: number }} [options]
+     */
+    function createTireTrackSystem(options = {}) {
+        const maxMarks = options.maxMarks || 1000;
+        const fadeDuration = options.fadeDuration || 20;
+        /** @type {Array<{ lx: number, ly: number, rx: number, ry: number, heading: number, age: number, maxAge: number }>} */
+        let marks = [];
+
+        function addTrackPair(cx, cy, heading, wheelHalfSpan = 7.6, maxAge = fadeDuration) {
+            const perpX = -Math.sin(heading) * wheelHalfSpan;
+            const perpY = Math.cos(heading) * wheelHalfSpan;
+
+            marks.push({
+                lx: cx + perpX,
+                ly: cy + perpY,
+                rx: cx - perpX,
+                ry: cy - perpY,
+                heading,
+                age: 0,
+                maxAge,
+            });
+
+            if (marks.length > maxMarks) {
+                marks.splice(0, marks.length - maxMarks);
+            }
+        }
+
+        function update(dt) {
+            if (marks.length === 0) {
+                return;
+            }
+            let writeIdx = 0;
+            for (let i = 0; i < marks.length; i++) {
+                const m = marks[i];
+                m.age += dt;
+                if (m.age < m.maxAge) {
+                    marks[writeIdx++] = m;
+                }
+            }
+            marks.length = writeIdx;
+        }
+
+        function clear() {
+            marks = [];
+        }
+
+        function drawImprint(ctx, px, py, heading, alpha) {
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(heading);
+
+            // Subtle sunlit displaced dust ridge along bottom-right edge (NW sun)
+            ctx.fillStyle = `rgba(216, 224, 236, ${(alpha * 0.24).toFixed(3)})`;
+            ctx.fillRect(-2.6, -1.05, 5.2, 2.9);
+
+            // Recessed dark lunar dust groove
+            ctx.fillStyle = `rgba(14, 20, 32, ${(alpha * 0.62).toFixed(3)})`;
+            ctx.fillRect(-2.6, -1.55, 5.2, 2.35);
+
+            // Faint micro tread rib
+            ctx.fillStyle = `rgba(20, 27, 41, ${(alpha * 0.45).toFixed(3)})`;
+            ctx.fillRect(-0.5, -1.7, 1.0, 2.65);
+
+            ctx.restore();
+        }
+
+        function render(ctx) {
+            if (marks.length === 0) {
+                return;
+            }
+            ctx.save();
+            for (let i = 0; i < marks.length; i++) {
+                const m = marks[i];
+                const life = 1 - m.age / m.maxAge;
+                const alpha = Math.pow(Math.max(0, life), 1.35) * 0.68;
+                if (alpha <= 0.01) {
+                    continue;
+                }
+                drawImprint(ctx, m.lx, m.ly, m.heading, alpha);
+                drawImprint(ctx, m.rx, m.ry, m.heading, alpha);
+            }
+            ctx.restore();
+        }
+
+        return Object.freeze({
+            get count() {
+                return marks.length;
+            },
+            addTrackPair,
+            update,
+            clear,
+            render,
+        });
+    }
+
     let nextRobotId = 1;
 
     /**
-     * Modular autonomous lunar robot with physics state (position, velocity,
-     * heading), battery, cargo capacity, role configuration, and a validated
-     * 6-state finite state machine.
+     * Modular autonomous lunar robot with smooth directional rotation, tire
+     * track stamping, position/velocity kinematics, battery, cargo capacity,
+     * role configuration, and a validated 6-state finite state machine.
      */
     class Robot {
-        /**
-         * @param {{
-         *   id?: number,
-         *   name?: string,
-         *   role?: string,
-         *   x?: number,
-         *   y?: number,
-         *   heading?: number,
-         *   battery?: number,
-         *   maxBattery?: number,
-         *   cargoCapacity?: number,
-         *   speed?: number,
-         *   mineRate?: number,
-         *   lowBatteryThreshold?: number,
-         *   autoDispatch?: boolean,
-         *   preferredResource?: string | null,
-         *   onStateChange?: Function,
-         * }} [options]
-         */
         constructor(options = {}) {
             const role = Object.prototype.hasOwnProperty.call(ROBOT_ROLE_CONFIG, options.role)
                 ? options.role
-                : ROBOT_ROLES.MINER;
+                : ROBOT_ROLES.HARVESTER;
             const roleDefaults = ROBOT_ROLE_CONFIG[role];
 
             this.id = options.id !== undefined ? options.id : nextRobotId++;
-            this.name = options.name || `${roleDefaults.label.slice(0, 2).toUpperCase()}-${String(this.id).padStart(2, "0")}`;
+            this.name =
+                options.name ||
+                `${roleDefaults.label.slice(0, 2).toUpperCase()}-${String(this.id).padStart(2, "0")}`;
             this.role = role;
 
             // Kinematics
@@ -144,8 +266,13 @@
                 y: Number.isFinite(options.y) ? options.y : 0,
             };
             this.velocity = { x: 0, y: 0 };
-            this.heading = Number.isFinite(options.heading) ? options.heading : 0;
-            this.radius = options.radius || 11;
+            this.heading = Number.isFinite(options.heading) ? normalizeAngle(options.heading) : 0;
+            this.turnRate = Number.isFinite(options.turnRate) ? options.turnRate : roleDefaults.turnRate;
+            this.radius = options.radius || 11.5;
+
+            // Tire track spacing accumulator
+            this.trackDistanceAccum = 0;
+            this.trackSpacing = Number.isFinite(options.trackSpacing) ? options.trackSpacing : 6.2;
 
             // Power / battery
             this.maxBattery = Number.isFinite(options.maxBattery) ? options.maxBattery : roleDefaults.maxBattery;
@@ -228,7 +355,6 @@
                 return false;
             }
 
-            // Clean up active mining visual when leaving MINING state
             if (this.state === ROBOT_STATES.MINING && this.activeMiningNodeId !== null) {
                 if (resources && typeof resources.setMiningActive === "function") {
                     resources.setMiningActive(this.activeMiningNodeId, false);
@@ -319,7 +445,7 @@
             return false;
         }
 
-        steerToward(targetX, targetY, dt, terrain) {
+        steerToward(targetX, targetY, dt, terrain, trackSystem = null, depot = null) {
             const dx = targetX - this.position.x;
             const dy = targetY - this.position.y;
             const dist = Math.hypot(dx, dy);
@@ -330,33 +456,59 @@
                 return 0;
             }
 
-            const moveDist = Math.min(dist, this.speed * dt);
+            // Smooth directional rotation toward target angle
+            const desiredAngle = Math.atan2(dy, dx);
+            this.heading = rotateToward(this.heading, desiredAngle, this.turnRate * dt);
+            const alignment = Math.max(0.25, Math.cos(normalizeAngle(desiredAngle - this.heading)));
+
+            const stepSpeed = this.speed * alignment;
+            const moveDist = Math.min(dist, stepSpeed * dt);
             const nx = dx / dist;
             const ny = dy / dist;
 
-            this.velocity.x = nx * this.speed;
-            this.velocity.y = ny * this.speed;
-            this.heading = Math.atan2(ny, nx);
+            const prevX = this.position.x;
+            const prevY = this.position.y;
+
+            this.velocity.x = nx * stepSpeed;
+            this.velocity.y = ny * stepSpeed;
 
             this.position.x += nx * moveDist;
             this.position.y += ny * moveDist;
 
-            // Keep robot safely within world bounds
             if (terrain) {
                 const pad = this.radius + 2;
                 this.position.x = Math.min(terrain.worldWidth - pad, Math.max(pad, this.position.x));
                 this.position.y = Math.min(terrain.worldHeight - pad, Math.max(pad, this.position.y));
             }
 
-            return dist - moveDist;
+            // Leave subtle dual tire tracks pressed into lunar dust (skip central metallic depot slab)
+            const actualStep = Math.hypot(this.position.x - prevX, this.position.y - prevY);
+            if (trackSystem && actualStep > 0.001) {
+                this.trackDistanceAccum += actualStep;
+                const onDepotSlab =
+                    depot &&
+                    Math.abs(this.position.x - depot.x) < depot.width * 0.45 &&
+                    Math.abs(this.position.y - depot.y) < depot.height * 0.45;
+
+                if (this.trackDistanceAccum >= this.trackSpacing) {
+                    this.trackDistanceAccum %= this.trackSpacing;
+                    if (!onDepotSlab) {
+                        trackSystem.addTrackPair(this.position.x, this.position.y, this.heading, 7.6);
+                    }
+                }
+            }
+
+            return dist - actualStep;
         }
 
         pickNearestNode(resources, terrain) {
             if (!resources || !terrain) {
                 return null;
             }
-            let bestNode = null;
-            let bestScore = Infinity;
+            let bestPreferred = null;
+            let bestPreferredDist = Infinity;
+            let bestAny = null;
+            let bestAnyDist = Infinity;
 
             for (let i = 0; i < resources.nodes.length; i++) {
                 const node = resources.nodes[i];
@@ -366,22 +518,22 @@
                 const rect = terrain.tileToWorld(node.col, node.row);
                 const nx = rect.x + rect.size * 0.5;
                 const ny = rect.y + rect.size * 0.5;
-                let score = Math.hypot(nx - this.position.x, ny - this.position.y);
+                const dist = Math.hypot(nx - this.position.x, ny - this.position.y);
 
-                // Prefer assigned resource specialization when available
-                if (this.preferredResource && node.type === this.preferredResource) {
-                    score *= 0.52;
+                if (dist < bestAnyDist) {
+                    bestAnyDist = dist;
+                    bestAny = node;
                 }
-                if (score < bestScore) {
-                    bestScore = score;
-                    bestNode = node;
+                if (this.preferredResource && node.type === this.preferredResource && dist < bestPreferredDist) {
+                    bestPreferredDist = dist;
+                    bestPreferred = node;
                 }
             }
-            return bestNode;
+            return bestPreferred || bestAny;
         }
 
         update(dt, context = {}) {
-            const { terrain, resources, depot, inventory } = context;
+            const { terrain, resources, depot, inventory, tracks } = context;
             this.animTime += dt;
             this.timeInState += dt;
 
@@ -445,12 +597,12 @@
                     const ty = rect.y + rect.size * 0.5;
                     this.targetPos = { x: tx, y: ty };
 
-                    const remainingDist = this.steerToward(tx, ty, dt, terrain);
+                    const remainingDist = this.steerToward(tx, ty, dt, terrain, tracks, depot);
                     if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                         break;
                     }
 
-                    if (remainingDist <= terrain.worldTileSize * 0.38) {
+                    if (remainingDist <= terrain.worldTileSize * 0.42) {
                         this.activeMiningNodeId = node.id;
                         resources.setMiningActive(node.id, true);
                         this.setState(ROBOT_STATES.MINING, `Extracting ${node.type}`, resources);
@@ -475,14 +627,13 @@
                         break;
                     }
 
-                    // Keep robot oriented toward node while mining
                     const rect = terrain.tileToWorld(node.col, node.row);
-                    this.heading = Math.atan2(
+                    const desiredAngle = Math.atan2(
                         rect.y + rect.size * 0.5 - this.position.y,
                         rect.x + rect.size * 0.5 - this.position.x
                     );
+                    this.heading = rotateToward(this.heading, desiredAngle, this.turnRate * dt);
 
-                    // Prevent mixing incompatible cargo types mid-run
                     if (this.cargo.type && this.cargo.type !== node.type && this.hasCargo) {
                         this.commandReturn(depot, "Switching cargo type", resources);
                         break;
@@ -522,7 +673,7 @@
                         break;
                     }
 
-                    const remainingDist = this.steerToward(depot.x, depot.y, dt, terrain);
+                    const remainingDist = this.steerToward(depot.x, depot.y, dt, terrain, tracks, depot);
                     if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                         break;
                     }
@@ -560,7 +711,7 @@
             }
         }
 
-        containsPoint(worldX, worldY, hitPadding = 4) {
+        containsPoint(worldX, worldY, hitPadding = 5) {
             return Math.hypot(worldX - this.position.x, worldY - this.position.y) <= this.radius + hitPadding;
         }
 
@@ -570,21 +721,22 @@
             const hovered = Boolean(options.hovered);
             const resources = options.resources || null;
             const roleMeta = this.roleConfig;
+            const isBroken = this.state === ROBOT_STATES.BROKEN;
             const { x, y } = this.position;
 
             ctx.save();
 
-            // Active mining laser beam to target resource node
+            // Active mining beam linking harvester scoop to deposit
             if (this.state === ROBOT_STATES.MINING && this.targetPos) {
-                const flicker = 0.6 + 0.4 * Math.sin(this.animTime * 28);
-                ctx.strokeStyle = `rgba(245, 158, 11, ${(0.35 * flicker).toFixed(3)})`;
+                const flicker = 0.65 + 0.35 * Math.sin(this.animTime * 28);
+                ctx.strokeStyle = `rgba(250, 204, 21, ${(0.38 * flicker).toFixed(3)})`;
                 ctx.lineWidth = Math.max(3, 5 / zoom);
                 ctx.beginPath();
                 ctx.moveTo(x, y);
                 ctx.lineTo(this.targetPos.x, this.targetPos.y);
                 ctx.stroke();
 
-                ctx.strokeStyle = `rgba(254, 243, 199, ${(0.85 * flicker).toFixed(3)})`;
+                ctx.strokeStyle = `rgba(254, 249, 195, ${(0.9 * flicker).toFixed(3)})`;
                 ctx.lineWidth = Math.max(1, 1.4 / zoom);
                 ctx.beginPath();
                 ctx.moveTo(x, y);
@@ -592,10 +744,10 @@
                 ctx.stroke();
             }
 
-            // Selection / hover ring
+            // Selection / hover bracket ring
             if (selected || hovered) {
                 ctx.strokeStyle = selected
-                    ? "rgba(253, 230, 138, 0.92)"
+                    ? "rgba(254, 240, 138, 0.95)"
                     : `rgba(${roleMeta.rgb}, 0.72)`;
                 ctx.lineWidth = Math.max(1.2, 1.8 / zoom);
                 ctx.beginPath();
@@ -603,91 +755,124 @@
                 ctx.stroke();
             }
 
-            // Contact shadow matching NW sun direction
-            ctx.fillStyle = "rgba(4, 8, 16, 0.52)";
+            // Grounded contact shadow matching NW sun direction (+x, +y)
+            ctx.fillStyle = "rgba(4, 8, 16, 0.54)";
             ctx.beginPath();
-            ctx.ellipse(x + 3, y + 3.5, this.radius * 1.05, this.radius * 0.85, this.heading, 0, Math.PI * 2);
+            ctx.ellipse(x + 3.2, y + 3.8, this.radius * 1.12, this.radius * 0.88, this.heading, 0, Math.PI * 2);
             ctx.fill();
 
-            // Draw rotated rover body
+            // Rotated safety-yellow harvester rover chassis
             ctx.save();
             ctx.translate(x, y);
             ctx.rotate(this.heading);
 
-            // Subtle headlamp cone while moving
+            // Directional headlamp beam when driving
             if (this.state === ROBOT_STATES.MOVING_TO_MINE || this.state === ROBOT_STATES.RETURNING) {
-                const cone = ctx.createLinearGradient(6, 0, 28, 0);
-                cone.addColorStop(0, "rgba(224, 242, 254, 0.28)");
-                cone.addColorStop(1, "rgba(224, 242, 254, 0)");
+                const cone = ctx.createLinearGradient(8, 0, 32, 0);
+                cone.addColorStop(0, "rgba(254, 249, 195, 0.28)");
+                cone.addColorStop(1, "rgba(254, 249, 195, 0)");
                 ctx.fillStyle = cone;
                 ctx.beginPath();
-                ctx.moveTo(6, -3);
-                ctx.lineTo(28, -10);
-                ctx.lineTo(28, 10);
-                ctx.lineTo(6, 3);
+                ctx.moveTo(8, -4.5);
+                ctx.lineTo(32, -12);
+                ctx.lineTo(32, 12);
+                ctx.lineTo(8, 4.5);
                 ctx.closePath();
                 ctx.fill();
             }
 
-            // 6 rugged lunar wheels
-            ctx.fillStyle = "#0f172a";
-            const wheelPositions = [-6.5, 0, 6.5];
-            for (let i = 0; i < wheelPositions.length; i++) {
-                ctx.fillRect(wheelPositions[i] - 2.3, -9.8, 4.6, 3);
-                ctx.fillRect(wheelPositions[i] - 2.3, 6.8, 4.6, 3);
+            // 6 heavy lugged lunar wheels
+            ctx.fillStyle = "#0b1120";
+            const wheelXs = [-7.2, 0, 7.2];
+            for (let i = 0; i < wheelXs.length; i++) {
+                ctx.fillRect(wheelXs[i] - 2.6, -10.4, 5.2, 3.2);
+                ctx.fillRect(wheelXs[i] - 2.6, 7.2, 5.2, 3.2);
             }
 
-            // Chassis body
-            ctx.fillStyle = this.state === ROBOT_STATES.BROKEN ? "#451a1a" : "#1e293b";
-            ctx.strokeStyle = this.state === ROBOT_STATES.BROKEN ? "#f87171" : roleMeta.color;
-            ctx.lineWidth = Math.max(1, 1.4 / zoom);
+            // Front articulated harvester drum / scoop
+            const spinJitter = this.state === ROBOT_STATES.MINING ? Math.sin(this.animTime * 34) * 0.8 : 0;
+            ctx.fillStyle = "#334155";
+            ctx.fillRect(9.5, -6.2 + spinJitter * 0.3, 3.2, 12.4);
+            ctx.fillStyle = isBroken ? "#7f1d1d" : "#eab308";
+            ctx.fillRect(11.4, -5.6, 1.4, 11.2);
+
+            // Main armored chassis (dark underframe + safety yellow shell)
+            ctx.fillStyle = isBroken ? "#451a1a" : "#1f2937";
+            ctx.strokeStyle = isBroken ? "#f87171" : "#111827";
+            ctx.lineWidth = Math.max(1, 1.2 / zoom);
             ctx.beginPath();
             ctx.roundRect
-                ? ctx.roundRect(-9.5, -7.2, 19, 14.4, 3.5)
-                : ctx.rect(-9.5, -7.2, 19, 14.4);
+                ? ctx.roundRect(-10.5, -7.8, 21, 15.6, 3.2)
+                : ctx.rect(-10.5, -7.8, 21, 15.6);
             ctx.fill();
             ctx.stroke();
 
-            // Front visor cockpit strip
-            ctx.fillStyle = this.state === ROBOT_STATES.BROKEN ? "#ef4444" : "#bae6fd";
-            ctx.fillRect(5, -4.5, 3, 9);
+            // Safety yellow upper body fairing with directional shading
+            const bodyGrad = ctx.createLinearGradient(-4, -7.2, 6, 7.2);
+            if (isBroken) {
+                bodyGrad.addColorStop(0, "#b91c1c");
+                bodyGrad.addColorStop(1, "#7f1d1d");
+            } else {
+                bodyGrad.addColorStop(0, roleMeta.color);
+                bodyGrad.addColorStop(0.55, roleMeta.colorMid);
+                bodyGrad.addColorStop(1, roleMeta.colorDark);
+            }
+            ctx.fillStyle = bodyGrad;
+            ctx.beginPath();
+            ctx.roundRect
+                ? ctx.roundRect(-3.6, -6.8, 12.8, 13.6, 2.2)
+                : ctx.rect(-3.6, -6.8, 12.8, 13.6);
+            ctx.fill();
 
-            // Role-colored shoulder armor
-            ctx.fillStyle = this.state === ROBOT_STATES.BROKEN ? "#7f1d1d" : roleMeta.color;
-            ctx.fillRect(-2, -5.5, 5, 11);
-
-            // Cargo bay fill indicator on rear deck
-            ctx.fillStyle = "#0b1120";
-            ctx.fillRect(-8, -4.6, 4.5, 9.2);
-            if (this.hasCargo && resources) {
-                const cargoMeta = resources.getMeta(this.cargo.type);
-                const fillH = 8.4 * this.cargoRatio;
-                ctx.fillStyle = cargoMeta ? cargoMeta.color : "#e2e8f0";
-                ctx.fillRect(-7.6, 4.2 - fillH, 3.7, fillH);
+            // Industrial black/yellow hazard nose stripe
+            ctx.fillStyle = "#111827";
+            ctx.fillRect(7.4, -6.2, 1.8, 12.4);
+            if (!isBroken) {
+                ctx.fillStyle = "#fef08a";
+                ctx.fillRect(7.6, -4.6, 1.4, 2.2);
+                ctx.fillRect(7.6, 2.4, 1.4, 2.2);
             }
 
-            // Micro state LED
-            const ledBlink = this.state === ROBOT_STATES.BROKEN
-                ? Math.sin(this.animTime * 12) > 0
-                : true;
+            // Tinted armored cab visor
+            ctx.fillStyle = isBroken ? "#ef4444" : "#0f172a";
+            ctx.fillRect(2.6, -4.8, 3.5, 9.6);
+            ctx.fillStyle = isBroken ? "#fca5a5" : "rgba(186, 230, 253, 0.55)";
+            ctx.fillRect(4.8, -4.0, 1.0, 8.0);
+
+            // Rear recessed cargo hopper showing live harvested resource fill
+            ctx.fillStyle = "#090f1d";
+            ctx.fillRect(-9.2, -5.2, 4.8, 10.4);
+            if (this.hasCargo && resources) {
+                const cargoMeta = resources.getMeta(this.cargo.type);
+                const fillH = 9.2 * this.cargoRatio;
+                ctx.fillStyle = cargoMeta ? cargoMeta.color : "#e2e8f0";
+                ctx.fillRect(-8.6, 4.6 - fillH, 3.6, fillH);
+            } else {
+                ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+                ctx.lineWidth = 0.8;
+                ctx.strokeRect(-8.6, -4.6, 3.6, 9.2);
+            }
+
+            // Top directional status strobe beacon
+            const ledBlink = isBroken ? Math.sin(this.animTime * 12) > 0 : true;
             ctx.fillStyle = ledBlink ? STATE_BADGE_COLORS[this.state] : "#450a0a";
             ctx.beginPath();
-            ctx.arc(1, 0, 1.8, 0, Math.PI * 2);
+            ctx.arc(-0.4, 0, 2.1, 0, Math.PI * 2);
             ctx.fill();
 
             ctx.restore();
 
-            // Charging arc ring
+            // Charging arc ring when docked at Command Depot
             if (this.state === ROBOT_STATES.CHARGING) {
-                ctx.strokeStyle = "rgba(96, 165, 250, 0.85)";
+                ctx.strokeStyle = "rgba(96, 165, 250, 0.88)";
                 ctx.lineWidth = Math.max(1.2, 2 / zoom);
                 ctx.beginPath();
-                ctx.arc(x, y, this.radius + 4, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * this.batteryRatio);
+                ctx.arc(x, y, this.radius + 4.5, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * this.batteryRatio);
                 ctx.stroke();
             }
 
-            // Broken fault exclamation badge
-            if (this.state === ROBOT_STATES.BROKEN) {
+            // Fault exclamation badge when BROKEN
+            if (isBroken) {
                 const bob = Math.sin(this.animTime * 6) * 1.5;
                 ctx.fillStyle = "#f87171";
                 ctx.beginPath();
@@ -700,13 +885,13 @@
                 ctx.fillText("!", x, y - this.radius - 8.5 + bob);
             }
 
-            // Compact battery + state bar when selected or hovered
+            // Compact battery + state readout when hovered or selected
             if (selected || hovered) {
-                const barW = 28;
+                const barW = 30;
                 const barH = 3.5;
                 const bx = x - barW * 0.5;
-                const by = y + this.radius + 5;
-                ctx.fillStyle = "rgba(4, 8, 18, 0.88)";
+                const by = y + this.radius + 5.5;
+                ctx.fillStyle = "rgba(4, 8, 18, 0.9)";
                 ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
                 ctx.fillStyle = this.batteryRatio <= 0.25 ? "#f87171" : "#34d399";
                 ctx.fillRect(bx, by, barW * this.batteryRatio, barH);
@@ -747,5 +932,6 @@
     window.ROBOT_ROLES = ROBOT_ROLES;
     window.ROBOT_ROLE_CONFIG = ROBOT_ROLE_CONFIG;
     window.ROBOT_TRANSITIONS = ROBOT_TRANSITIONS;
+    window.createTireTrackSystem = createTireTrackSystem;
     window.Robot = Robot;
 })();

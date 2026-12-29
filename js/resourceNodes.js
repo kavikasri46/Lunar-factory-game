@@ -103,16 +103,9 @@
     }
 
     function isInsideStarterPad(terrain, col, row) {
-        const padCols = 4;
-        const padRows = 4;
-        const startCol = Math.floor((terrain.cols - padCols) * 0.5);
-        const startRow = Math.floor((terrain.rows - padRows) * 0.5);
-        return (
-            col >= startCol &&
-            col < startCol + padCols &&
-            row >= startRow &&
-            row < startRow + padRows
-        );
+        const centerCol = (terrain.cols - 1) * 0.5;
+        const centerRow = (terrain.rows - 1) * 0.5;
+        return Math.hypot(col - centerCol, row - centerRow) < 4.0;
     }
 
     /**

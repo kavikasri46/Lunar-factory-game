@@ -26,6 +26,7 @@
         createCommandDepot,
         ROBOT_STATES,
         ROBOT_ROLES,
+        createTireTrackSystem,
         Robot,
     } = window;
 
@@ -44,7 +45,7 @@
     if (!INVENTORY_KEYS || typeof createInventory !== "function" || typeof createCommandDepot !== "function") {
         throw new Error("Lunar Factory: commandDepot.js must load before main.js.");
     }
-    if (!ROBOT_STATES || !ROBOT_ROLES || typeof Robot !== "function") {
+    if (!ROBOT_STATES || !ROBOT_ROLES || typeof Robot !== "function" || typeof createTireTrackSystem !== "function") {
         throw new Error("Lunar Factory: robot.js must load before main.js.");
     }
 
@@ -124,41 +125,33 @@
 
     const inventory = createInventory(INITIAL_INVENTORY);
     const depot = createCommandDepot(terrain, { unloadRadiusTiles: 3.2 });
+    const tireTracks = createTireTrackSystem({ maxMarks: 1000, fadeDuration: 22 });
 
     /** @type {Array<Robot>} */
     let robots = [];
 
     function spawnStarterRobots() {
         const ts = terrain.worldTileSize;
+        tireTracks.clear();
         robots = [
             new Robot({
                 id: 1,
-                name: "MN-01",
-                role: ROBOT_ROLES.MINER,
-                x: depot.x - ts * 1.45,
-                y: depot.y + ts * 0.45,
-                heading: Math.PI,
+                name: "HV-01",
+                role: ROBOT_ROLES.HARVESTER,
+                x: depot.x - ts * 1.48,
+                y: depot.y + ts * 0.62,
+                heading: Math.PI * 0.85,
                 preferredResource: RESOURCE_TYPES.ILMENITE,
                 autoDispatch: true,
             }),
             new Robot({
                 id: 2,
-                name: "SC-01",
-                role: ROBOT_ROLES.SCOUT,
-                x: depot.x + ts * 1.45,
-                y: depot.y - ts * 0.45,
-                heading: 0,
+                name: "HV-02",
+                role: ROBOT_ROLES.HARVESTER,
+                x: depot.x + ts * 1.48,
+                y: depot.y + ts * 0.62,
+                heading: Math.PI * 0.15,
                 preferredResource: RESOURCE_TYPES.WATER_ICE,
-                autoDispatch: true,
-            }),
-            new Robot({
-                id: 3,
-                name: "HL-01",
-                role: ROBOT_ROLES.HAULER,
-                x: depot.x,
-                y: depot.y + ts * 1.65,
-                heading: Math.PI * 0.5,
-                preferredResource: RESOURCE_TYPES.REGOLITH,
                 autoDispatch: true,
             }),
         ];
@@ -436,6 +429,7 @@
             hoveredTile: options.hoveredTile || null,
             pulse: options.pulse || 1,
         });
+        tireTracks.render(renderCtx);
         depot.render(renderCtx, {
             zoom: camera.zoom,
             hideLabel: Boolean(options.hideLabel),
@@ -497,8 +491,9 @@
 
                 depot.update(dt);
                 resources.update(dt);
+                tireTracks.update(dt);
 
-                const robotContext = { terrain, resources, depot, inventory };
+                const robotContext = { terrain, resources, depot, inventory, tracks: tireTracks };
                 for (let i = 0; i < robots.length; i++) {
                     robots[i].update(dt, robotContext);
                 }
@@ -1058,6 +1053,7 @@
         resources,
         depot,
         inventory,
+        tireTracks,
         get robots() {
             return robots;
         },
