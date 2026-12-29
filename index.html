@@ -8,6 +8,7 @@
     <title>Lunar Factory</title>
     <link rel="stylesheet" href="css/style.css">
     <script src="js/stateManager.js" defer></script>
+    <script src="js/terrainGrid.js" defer></script>
     <script src="js/main.js" defer></script>
 </head>
 
@@ -21,6 +22,9 @@
         <div id="hud-overlay" class="hud-overlay" aria-live="polite">
             <!-- Top-right quick controls shown during PLAYING -->
             <div id="playing-controls" class="playing-controls hidden">
+                <button type="button" class="btn btn-ghost" data-action="regen-map" title="Generate new terrain seed (M)">
+                    New Map
+                </button>
                 <button type="button" class="btn btn-ghost" data-action="pause" title="Pause (P / Esc)">
                     Pause
                 </button>
@@ -30,10 +34,10 @@
             </div>
 
             <!-- TITLE overlay -->
-            <section id="panel-title" class="state-panel" aria-label="Title screen">
-                <p class="eyebrow">Phase 2 // State Engine</p>
+            <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
+                <p class="eyebrow">Phase 3 // Lunar Terrain Grid</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Press Enter, Space, or click Start to initialize mission loop.</p>
+                <p class="panel-subtitle">Press Enter, Space, or click Start to inspect the lunar surface.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>

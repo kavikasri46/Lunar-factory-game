@@ -12,9 +12,12 @@
         throw new Error("Lunar Factory: 2D Canvas rendering context is unavailable.");
     }
 
-    const { GAME_STATES, createStateManager } = window;
+    const { GAME_STATES, createStateManager, TERRAIN_TYPES, createTerrainGrid } = window;
     if (!GAME_STATES || typeof createStateManager !== "function") {
         throw new Error("Lunar Factory: stateManager.js must load before main.js.");
+    }
+    if (!TERRAIN_TYPES || typeof createTerrainGrid !== "function") {
+        throw new Error("Lunar Factory: terrainGrid.js must load before main.js.");
     }
 
     const ui = {
@@ -29,7 +32,6 @@
     const MAX_DPR = 3;
     const MAX_DELTA_SECONDS = 0.05;
     const STAR_COUNT = 180;
-    const GRID_SIZE = 64;
 
     const viewport = {
         width: 0,
@@ -49,9 +51,13 @@
         isRunning: false,
         dprMediaQuery: null,
         stars: createStarfield(STAR_COUNT),
+        pointerX: -1,
+        pointerY: -1,
+        hoveredTile: null,
     };
 
     const stateManager = createStateManager(GAME_STATES.TITLE);
+    const terrain = createTerrainGrid({ cols: 28, rows: 18, seed: 104729 });
 
     /**
      * Deterministic pseudo-random generator (Mulberry32) so the background
@@ -69,18 +75,13 @@
         };
     }
 
-    /**
-     * Stores stars in normalized [0..1] viewport coordinates so resizing never
-     * stretches or clips them.
-     * @param {number} count
-     */
     function createStarfield(count) {
         const rand = createRng(20261229);
         const palette = [
-            "219, 234, 254", // cool white-blue
-            "186, 230, 253", // faint cyan
-            "248, 250, 252", // pure starlight
-            "254, 243, 199", // subtle warm star
+            "219, 234, 254",
+            "186, 230, 253",
+            "248, 250, 252",
+            "254, 243, 199",
         ];
 
         const stars = new Array(count);
@@ -104,15 +105,6 @@
         const secs = Math.floor(seconds % 60);
         const tenths = Math.floor((seconds * 10) % 10);
         return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
-    }
-
-    /**
-     * Aligns a CSS-pixel coordinate to the center of the nearest physical pixel
-     * for razor-sharp 1px hairlines across all DPRs (including fractional scaling).
-     * @param {number} value
-     */
-    function snapPixel(value) {
-        return (Math.round(value * viewport.dpr) + 0.5) / viewport.dpr;
     }
 
     function configureContext() {
@@ -177,6 +169,22 @@
         viewport.minDim = Math.min(width, height);
 
         configureContext();
+        updateHoveredTile();
+        render();
+    }
+
+    function updateHoveredTile() {
+        if (stateManager.current !== GAME_STATES.PLAYING || state.pointerX < 0 || state.pointerY < 0) {
+            state.hoveredTile = null;
+            return;
+        }
+        state.hoveredTile = terrain.screenToTile(state.pointerX, state.pointerY);
+    }
+
+    function regenerateTerrain() {
+        const nextSeed = (terrain.seed + 7919 + Math.floor(Math.random() * 100000)) >>> 0;
+        terrain.regenerate(nextSeed);
+        updateHoveredTile();
         render();
     }
 
@@ -214,9 +222,10 @@
         stateManager.registerHandler(GAME_STATES.TITLE, {
             onEnter: () => {
                 resetSession();
+                state.hoveredTile = null;
             },
             render: (renderCtx) => {
-                drawCenterReticle(renderCtx, 0.24, 1);
+                terrain.render(renderCtx, viewport);
             },
         });
 
@@ -225,27 +234,33 @@
                 if (prevState === GAME_STATES.TITLE || prevState === GAME_STATES.GAMEOVER) {
                     resetSession();
                 }
+                updateHoveredTile();
             },
             update: (dt) => {
                 state.sessionTime += dt;
             },
             render: (renderCtx) => {
-                const pulse = 1 + 0.08 * Math.sin(state.sessionTime * 2.4);
-                drawCenterReticle(renderCtx, 0.52, pulse);
+                const pulse = 0.85 + 0.15 * Math.sin(state.sessionTime * 5);
+                terrain.render(renderCtx, viewport, {
+                    hoveredTile: state.hoveredTile,
+                    pulse,
+                });
                 drawPlayingHud(renderCtx);
             },
         });
 
         stateManager.registerHandler(GAME_STATES.PAUSED, {
             render: (renderCtx) => {
-                // Keep the frozen session reticle visible beneath the dim overlay.
-                drawCenterReticle(renderCtx, 0.28, 1);
+                terrain.render(renderCtx, viewport, {
+                    hoveredTile: state.hoveredTile,
+                    pulse: 0.45,
+                });
             },
         });
 
         stateManager.registerHandler(GAME_STATES.GAMEOVER, {
             render: (renderCtx) => {
-                drawCenterReticle(renderCtx, 0.16, 1, "248, 113, 113");
+                terrain.render(renderCtx, viewport);
             },
         });
 
@@ -293,98 +308,47 @@
         }
     }
 
-    function drawCoordinateGrid() {
-        const { width, height, centerX, centerY, dpr } = viewport;
-        const hairline = 1 / dpr;
-
-        ctx.save();
-        ctx.lineWidth = hairline;
-        ctx.strokeStyle = "rgba(125, 211, 252, 0.065)";
-        ctx.beginPath();
-
-        const startOffsetX = centerX % GRID_SIZE;
-        for (let x = startOffsetX; x <= width; x += GRID_SIZE) {
-            const px = snapPixel(x);
-            ctx.moveTo(px, 0);
-            ctx.lineTo(px, height);
-        }
-
-        const startOffsetY = centerY % GRID_SIZE;
-        for (let y = startOffsetY; y <= height; y += GRID_SIZE) {
-            const py = snapPixel(y);
-            ctx.moveTo(0, py);
-            ctx.lineTo(width, py);
-        }
-        ctx.stroke();
-
-        ctx.strokeStyle = "rgba(125, 211, 252, 0.14)";
-        ctx.beginPath();
-        const cx = snapPixel(centerX);
-        const cy = snapPixel(centerY);
-        ctx.moveTo(cx, 0);
-        ctx.lineTo(cx, height);
-        ctx.moveTo(0, cy);
-        ctx.lineTo(width, cy);
-        ctx.stroke();
-
-        ctx.restore();
-    }
-
-    function drawCenterReticle(renderCtx, alpha, scale, rgb = "125, 211, 252") {
-        const { centerX, centerY, minDim, dpr } = viewport;
-        const radius = Math.max(28, Math.min(54, minDim * 0.07)) * scale;
-        const tickGap = radius + 8;
-        const tickLen = 10;
-
-        renderCtx.save();
-        renderCtx.strokeStyle = `rgba(${rgb}, ${alpha})`;
-        renderCtx.lineWidth = 1.25;
-
-        renderCtx.beginPath();
-        renderCtx.arc(centerX, centerY, radius, 0, Math.PI * 2);
-        renderCtx.stroke();
-
-        renderCtx.strokeStyle = `rgba(219, 234, 254, ${Math.min(1, alpha + 0.1)})`;
-        renderCtx.lineWidth = 1 / dpr;
-        const cx = snapPixel(centerX);
-        const cy = snapPixel(centerY);
-        renderCtx.beginPath();
-        renderCtx.moveTo(cx, centerY - tickGap);
-        renderCtx.lineTo(cx, centerY - tickGap - tickLen);
-        renderCtx.moveTo(cx, centerY + tickGap);
-        renderCtx.lineTo(cx, centerY + tickGap + tickLen);
-        renderCtx.moveTo(centerX - tickGap, cy);
-        renderCtx.lineTo(centerX - tickGap - tickLen, cy);
-        renderCtx.moveTo(centerX + tickGap, cy);
-        renderCtx.lineTo(centerX + tickGap + tickLen, cy);
-        renderCtx.stroke();
-
-        renderCtx.fillStyle = `rgba(${rgb}, ${Math.min(1, alpha + 0.35)})`;
-        renderCtx.beginPath();
-        renderCtx.arc(centerX, centerY, 2.25, 0, Math.PI * 2);
-        renderCtx.fill();
-
-        renderCtx.restore();
-    }
-
     function drawPlayingHud(renderCtx) {
-        const pad = Math.max(16, Math.min(28, Math.round(viewport.minDim * 0.03)));
+        const pad = 16;
+        const { counts } = terrain;
+
         renderCtx.save();
         renderCtx.textBaseline = "top";
         renderCtx.textAlign = "left";
         renderCtx.font = "600 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-        renderCtx.fillStyle = "rgba(219, 234, 254, 0.92)";
-        renderCtx.fillText(`MISSION ${formatClock(state.sessionTime)}`, pad, pad);
+        renderCtx.fillStyle = "rgba(219, 234, 254, 0.94)";
+        renderCtx.fillText(`MISSION ${formatClock(state.sessionTime)}  |  SEED ${terrain.seed}`, pad, pad);
 
         renderCtx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-        renderCtx.fillStyle = "rgba(125, 211, 252, 0.65)";
-        renderCtx.fillText("P / ESC: PAUSE   |   G: GAME OVER", pad, pad + 19);
+        renderCtx.fillStyle = "rgba(125, 211, 252, 0.72)";
+        renderCtx.fillText(
+            `REGOLITH ${counts.regolith}  |  RIDGE ${counts.ridge}  |  CRATER ${counts.crater}  |  M: NEW MAP  P: PAUSE  G: END`,
+            pad,
+            pad + 19
+        );
+
+        // Tile inspector readout on bottom-right during hover
+        if (state.hoveredTile) {
+            const meta = terrain.getMeta(state.hoveredTile.type);
+            const colStr = String(state.hoveredTile.col).padStart(2, "0");
+            const rowStr = String(state.hoveredTile.row).padStart(2, "0");
+            renderCtx.textAlign = "right";
+            renderCtx.textBaseline = "bottom";
+            renderCtx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+            renderCtx.fillStyle = `rgba(${meta.accentRgb}, 0.95)`;
+            renderCtx.fillText(
+                `TILE [${colStr}, ${rowStr}]  ${meta.label}  //  ${meta.status}`,
+                viewport.width - pad,
+                viewport.height - pad
+            );
+        }
+
         renderCtx.restore();
     }
 
     function drawViewportHud() {
         const { width, height, dpr } = viewport;
-        const pad = Math.max(16, Math.min(28, Math.round(viewport.minDim * 0.03)));
+        const pad = 16;
         const fpsLabel = state.fps > 0 ? `${Math.round(state.fps)} FPS` : "-- FPS";
 
         ctx.save();
@@ -393,7 +357,7 @@
         ctx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
         ctx.fillStyle = "rgba(148, 163, 184, 0.72)";
         ctx.fillText(
-            `STATE ${stateManager.current}  |  ${fpsLabel}  |  ${width}x${height} CSS  |  ${canvas.width}x${canvas.height} buf  |  DPR ${dpr.toFixed(2)}`,
+            `STATE ${stateManager.current}  |  ${fpsLabel}  |  ${terrain.cols}x${terrain.rows} GRID  |  ${width}x${height} CSS  |  DPR ${dpr.toFixed(2)}`,
             pad,
             height - pad
         );
@@ -417,7 +381,6 @@
     function render() {
         drawSpaceBackground();
         drawStarfield(state.ambientTime);
-        drawCoordinateGrid();
         stateManager.render(ctx, viewport);
         drawViewportHud();
     }
@@ -479,9 +442,25 @@
             case "title":
                 stateManager.transition(GAME_STATES.TITLE);
                 break;
+            case "regen-map":
+                regenerateTerrain();
+                break;
             default:
                 break;
         }
+    }
+
+    function handlePointerMove(event) {
+        const rect = canvas.getBoundingClientRect();
+        state.pointerX = event.clientX - rect.left;
+        state.pointerY = event.clientY - rect.top;
+        updateHoveredTile();
+    }
+
+    function handlePointerLeave() {
+        state.pointerX = -1;
+        state.pointerY = -1;
+        state.hoveredTile = null;
     }
 
     function handleKeyDown(event) {
@@ -507,6 +486,9 @@
             } else if (key === "g") {
                 event.preventDefault();
                 stateManager.transition(GAME_STATES.GAMEOVER);
+            } else if (key === "m") {
+                event.preventDefault();
+                regenerateTerrain();
             }
             return;
         }
@@ -541,6 +523,8 @@
             });
         });
 
+        canvas.addEventListener("pointermove", handlePointerMove, { passive: true });
+        canvas.addEventListener("pointerleave", handlePointerLeave, { passive: true });
         window.addEventListener("keydown", handleKeyDown);
 
         if (typeof ResizeObserver === "function" && canvas.parentElement) {
@@ -572,12 +556,15 @@
 
     window.LunarFactory = Object.freeze({
         GAME_STATES,
+        TERRAIN_TYPES,
         stateManager,
+        terrain,
         start: () => stateManager.transition(GAME_STATES.PLAYING),
         pause: () => stateManager.transition(GAME_STATES.PAUSED),
         resume: () => stateManager.transition(GAME_STATES.PLAYING),
         gameOver: () => stateManager.transition(GAME_STATES.GAMEOVER),
         returnToTitle: () => stateManager.transition(GAME_STATES.TITLE),
+        regenerateTerrain,
         startLoop,
         stopLoop,
     });
