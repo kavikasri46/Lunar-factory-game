@@ -655,14 +655,14 @@
         }
         particles.render(renderCtx, camera.zoom);
 
-        // Placement ghost preview when building Solar Panels / Battery Banks
+        // Placement ghost preview when building structures
         if (state.selectedBuildType && state.hoveredTile) {
             buildings.renderGhost(
                 renderCtx,
                 state.selectedBuildType,
                 state.hoveredTile.col,
                 state.hoveredTile.row,
-                { terrain, depot, resources, inventory, powerGrid },
+                { terrain, depot, resources, inventory, powerGrid, robots },
                 camera.zoom
             );
         }
@@ -710,7 +710,7 @@
                 }
 
                 depot.update(dt);
-                buildings.update(dt);
+                buildings.update(dt, { inventory, powerGrid, particles });
                 resources.update(dt);
                 tireTracks.update(dt);
                 particles.update(dt);
@@ -898,7 +898,7 @@
                 state.selectedBuildType,
                 state.hoveredTile.col,
                 state.hoveredTile.row,
-                { terrain, depot, resources, inventory }
+                { terrain, depot, resources, inventory, robots }
             );
             renderCtx.fillStyle = check.valid ? "#34d399" : "#f87171";
             renderCtx.fillText(
@@ -915,9 +915,16 @@
             : null;
         if (hoveredBuilding) {
             const cfg = BUILDING_CONFIG[hoveredBuilding.type];
-            const info = cfg.solarOutput > 0
-                ? `${powerGrid.isNight ? "OFFLINE (NIGHT)" : `+${(cfg.solarOutput * powerGrid.sunlight).toFixed(1)} kW`}`
-                : `+${cfg.batteryBonus} kWh BUFFER (${Math.round(powerGrid.batteryRatio * 100)}%)`;
+            let info = "";
+            if (cfg.solarOutput > 0) {
+                info = powerGrid.isNight
+                    ? "OFFLINE (NIGHT)"
+                    : `+${(cfg.solarOutput * powerGrid.sunlight).toFixed(1)} kW`;
+            } else if (cfg.batteryBonus > 0) {
+                info = `+${cfg.batteryBonus} kWh BUFFER (${Math.round(powerGrid.batteryRatio * 100)}%)`;
+            } else {
+                info = `${hoveredBuilding.active ? "ACTIVE" : "STANDBY"}  -${cfg.demand} kW  •  R-CLICK SALVAGE`;
+            }
             renderCtx.fillStyle = cfg.color;
             renderCtx.fillText(
                 `TILE [${colStr},${rowStr}]  ${cfg.label.toUpperCase()}  //  ${info}`,
@@ -1135,6 +1142,7 @@
                     inventory,
                     powerGrid,
                     particles,
+                    robots,
                 });
                 if (res.placed) {
                     syncInventoryHud();
@@ -1271,6 +1279,20 @@
                         ? null
                         : BUILDING_TYPES.BATTERY_BANK
                 );
+            } else if (key === "3") {
+                event.preventDefault();
+                setBuildMode(
+                    state.selectedBuildType === BUILDING_TYPES.ORE_SMELTER
+                        ? null
+                        : BUILDING_TYPES.ORE_SMELTER
+                );
+            } else if (key === "4") {
+                event.preventDefault();
+                setBuildMode(
+                    state.selectedBuildType === BUILDING_TYPES.ICE_REFINERY
+                        ? null
+                        : BUILDING_TYPES.ICE_REFINERY
+                );
             } else if (key === "escape" && state.selectedBuildType) {
                 event.preventDefault();
                 setBuildMode(null);
@@ -1345,9 +1367,22 @@
         });
 
         canvas.addEventListener("contextmenu", (event) => {
+            event.preventDefault();
             if (state.selectedBuildType) {
-                event.preventDefault();
                 setBuildMode(null);
+                return;
+            }
+            if (stateManager.current === GAME_STATES.PLAYING) {
+                const rect = canvas.getBoundingClientRect();
+                const tile = camera.screenToTile(event.clientX - rect.left, event.clientY - rect.top, terrain);
+                if (tile && buildings.getBuildingAt(tile.col, tile.row)) {
+                    const res = buildings.removeAt(tile.col, tile.row, { powerGrid, inventory, particles });
+                    if (res.removed) {
+                        syncInventoryHud();
+                        syncPowerHud();
+                        syncHudMeta();
+                    }
+                }
             }
         });
 

@@ -414,6 +414,9 @@
                 const halfTile = terrain.worldTileSize * 0.5;
                 for (let j = 0; j < buildings.list.length; j++) {
                     const b = buildings.list[j];
+                    if (b.type === "CHARGING_PAD") {
+                        continue; // Flush passable docking pad
+                    }
                     const halfW = halfTile + r.radius + 1;
                     const halfH = halfTile + r.radius + 1;
                     const dx = r.position.x - b.x;
