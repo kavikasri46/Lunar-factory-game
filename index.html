@@ -11,6 +11,7 @@
     <script src="js/camera.js" defer></script>
     <script src="js/terrainGrid.js" defer></script>
     <script src="js/resourceNodes.js" defer></script>
+    <script src="js/commandDepot.js" defer></script>
     <script src="js/main.js" defer></script>
 </head>
 
@@ -22,6 +23,38 @@
 
         <!-- Minimal state-driven UI layer -->
         <div id="hud-overlay" class="hud-overlay" aria-live="polite">
+            <!-- Top-left global inventory HUD shown during PLAYING -->
+            <aside id="inventory-hud" class="inventory-hud hidden" aria-label="Global inventory">
+                <div class="inventory-bar">
+                    <span class="inv-item" title="Regolith">
+                        <span class="inv-dot" style="background:#e2c799"></span>
+                        <span class="inv-label">REG</span>
+                        <span id="inv-regolith" class="inv-value">0</span>
+                    </span>
+                    <span class="inv-item" title="Ilmenite Ore">
+                        <span class="inv-dot" style="background:#f59e0b"></span>
+                        <span class="inv-label">ORE</span>
+                        <span id="inv-ore" class="inv-value">0</span>
+                    </span>
+                    <span class="inv-item" title="Water Ice">
+                        <span class="inv-dot" style="background:#38bdf8"></span>
+                        <span class="inv-label">ICE</span>
+                        <span id="inv-ice" class="inv-value">0</span>
+                    </span>
+                    <span class="inv-item" title="Refined Metal">
+                        <span class="inv-dot" style="background:#cbd5e1"></span>
+                        <span class="inv-label">MTL</span>
+                        <span id="inv-metal" class="inv-value">0</span>
+                    </span>
+                    <span class="inv-item" title="Rocket Fuel">
+                        <span class="inv-dot" style="background:#fb923c"></span>
+                        <span class="inv-label">FUEL</span>
+                        <span id="inv-fuel" class="inv-value">0</span>
+                    </span>
+                </div>
+                <div id="hud-meta" class="hud-meta">MISSION 00:00.0 | ZOOM 100% | WASD/MMB PAN</div>
+            </aside>
+
             <!-- Top-right quick controls shown during PLAYING -->
             <div id="playing-controls" class="playing-controls hidden">
                 <button type="button" class="btn btn-ghost" data-action="reset-camera" title="Reset Camera View (C)">
@@ -40,9 +73,9 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 5 // Camera &amp; Coordinates</p>
+                <p class="eyebrow">Phase 6 // Command Depot &amp; Inventory</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">WASD/Arrows or middle-drag to pan, scroll to zoom, hold click on deposits to mine.</p>
+                <p class="panel-subtitle">Central depot online. WASD/MMB to pan, scroll to zoom, hold click on deposits to harvest.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>

@@ -19,8 +19,11 @@
         TERRAIN_TYPES,
         createTerrainGrid,
         RESOURCE_TYPES,
-        RESOURCE_ORDER,
         createResourceManager,
+        INVENTORY_KEYS,
+        INVENTORY_ORDER,
+        createInventory,
+        createCommandDepot,
     } = window;
 
     if (!GAME_STATES || typeof createStateManager !== "function") {
@@ -35,9 +38,21 @@
     if (!RESOURCE_TYPES || typeof createResourceManager !== "function") {
         throw new Error("Lunar Factory: resourceNodes.js must load before main.js.");
     }
+    if (!INVENTORY_KEYS || typeof createInventory !== "function" || typeof createCommandDepot !== "function") {
+        throw new Error("Lunar Factory: commandDepot.js must load before main.js.");
+    }
 
     const ui = {
         overlay: document.getElementById("hud-overlay"),
+        inventoryHud: document.getElementById("inventory-hud"),
+        hudMeta: document.getElementById("hud-meta"),
+        invValues: {
+            [INVENTORY_KEYS.REGOLITH]: document.getElementById("inv-regolith"),
+            [INVENTORY_KEYS.ORE]: document.getElementById("inv-ore"),
+            [INVENTORY_KEYS.ICE]: document.getElementById("inv-ice"),
+            [INVENTORY_KEYS.METAL]: document.getElementById("inv-metal"),
+            [INVENTORY_KEYS.FUEL]: document.getElementById("inv-fuel"),
+        },
         playingControls: document.getElementById("playing-controls"),
         panelTitle: document.getElementById("panel-title"),
         panelPaused: document.getElementById("panel-paused"),
@@ -48,6 +63,13 @@
     const MAX_DPR = 3;
     const MAX_DELTA_SECONDS = 0.05;
     const STAR_COUNT = 180;
+    const INITIAL_INVENTORY = Object.freeze({
+        [INVENTORY_KEYS.REGOLITH]: 0,
+        [INVENTORY_KEYS.ORE]: 0,
+        [INVENTORY_KEYS.ICE]: 0,
+        [INVENTORY_KEYS.METAL]: 25,
+        [INVENTORY_KEYS.FUEL]: 50,
+    });
 
     const viewport = {
         width: 0,
@@ -58,20 +80,13 @@
         minDim: 0,
     };
 
-    function createEmptyInventory() {
-        return {
-            [RESOURCE_TYPES.REGOLITH]: 0,
-            [RESOURCE_TYPES.ILMENITE]: 0,
-            [RESOURCE_TYPES.WATER_ICE]: 0,
-        };
-    }
-
     const pressedKeys = new Set();
 
     const state = {
         ambientTime: 0,
         sessionTime: 0,
         lastTimestamp: 0,
+        lastHudSync: 0,
         fps: 0,
         rafId: 0,
         isRunning: false,
@@ -83,7 +98,6 @@
         hoveredTile: null,
         hoveredWorld: null,
         miningNodeId: null,
-        inventory: createEmptyInventory(),
     };
 
     const stateManager = createStateManager(GAME_STATES.TITLE);
@@ -99,6 +113,30 @@
     });
     const resources = createResourceManager();
     resources.generate(terrain);
+
+    const inventory = createInventory(INITIAL_INVENTORY);
+    const depot = createCommandDepot(terrain, { unloadRadiusTiles: 3.2 });
+
+    function syncInventoryHud() {
+        for (let i = 0; i < INVENTORY_ORDER.length; i++) {
+            const key = INVENTORY_ORDER[i];
+            const el = ui.invValues[key];
+            if (el) {
+                el.textContent = String(Math.floor(inventory.get(key)));
+            }
+        }
+    }
+
+    function syncHudMeta() {
+        if (ui.hudMeta) {
+            ui.hudMeta.textContent =
+                `MISSION ${formatClock(state.sessionTime)}  |  SEED ${terrain.seed}  |  ZOOM ${Math.round(camera.zoom * 100)}%  |  WASD/MMB PAN  •  C RESET  •  LMB MINE`;
+        }
+    }
+
+    inventory.subscribe(() => {
+        syncInventoryHud();
+    });
 
     function createRng(seed) {
         let a = seed >>> 0;
@@ -269,6 +307,7 @@
         resources.generate(terrain);
         camera.reset();
         updateHoveredTile();
+        syncHudMeta();
         render();
     }
 
@@ -278,9 +317,11 @@
         pressedKeys.clear();
         resources.stopAllMining();
         state.sessionTime = 0;
-        state.inventory = createEmptyInventory();
+        inventory.reset(INITIAL_INVENTORY);
         resources.generate(terrain);
         camera.reset();
+        syncInventoryHud();
+        syncHudMeta();
     }
 
     function syncOverlayUI(activeState) {
@@ -291,6 +332,9 @@
 
         if (ui.panelTitle) {
             ui.panelTitle.classList.toggle("hidden", !isTitle);
+        }
+        if (ui.inventoryHud) {
+            ui.inventoryHud.classList.toggle("hidden", !isPlaying);
         }
         if (ui.playingControls) {
             ui.playingControls.classList.toggle("hidden", !isPlaying);
@@ -305,11 +349,9 @@
             ui.overlay.classList.toggle("is-dimmed", isPaused || isGameOver);
         }
         if (isGameOver && ui.gameoverSummary) {
-            const reg = Math.floor(state.inventory[RESOURCE_TYPES.REGOLITH]);
-            const ilm = Math.floor(state.inventory[RESOURCE_TYPES.ILMENITE]);
-            const ice = Math.floor(state.inventory[RESOURCE_TYPES.WATER_ICE]);
+            const snap = inventory.getSnapshot();
             ui.gameoverSummary.textContent =
-                `Session ${formatClock(state.sessionTime)}  |  REG ${reg}  ILM ${ilm}  ICE ${ice}`;
+                `Session ${formatClock(state.sessionTime)} | REG ${Math.floor(snap.regolith)} ORE ${Math.floor(snap.ore)} ICE ${Math.floor(snap.ice)} MTL ${Math.floor(snap.metal)} FUEL ${Math.floor(snap.fuel)}`;
         }
     }
 
@@ -319,6 +361,10 @@
         terrain.render(renderCtx, viewport.dpr, camera.zoom, {
             hoveredTile: options.hoveredTile || null,
             pulse: options.pulse || 1,
+        });
+        depot.render(renderCtx, {
+            zoom: camera.zoom,
+            hideLabel: Boolean(options.hideLabel),
         });
         resources.render(renderCtx, terrain, {
             zoom: camera.zoom,
@@ -334,6 +380,9 @@
                 state.hoveredTile = null;
                 state.hoveredWorld = null;
             },
+            update: (dt) => {
+                depot.update(dt);
+            },
             render: (renderCtx) => {
                 drawWorld(renderCtx, { hideBars: true });
             },
@@ -345,6 +394,8 @@
                     resetSession();
                 }
                 updateHoveredTile();
+                syncInventoryHud();
+                syncHudMeta();
             },
             onExit: () => {
                 stopPointerMining();
@@ -360,6 +411,7 @@
                     updateHoveredTile();
                 }
 
+                depot.update(dt);
                 resources.update(dt);
 
                 if (state.miningNodeId !== null) {
@@ -368,7 +420,7 @@
                         const meta = resources.getMeta(node.type);
                         const result = resources.mineNode(node, meta.harvestRate * dt);
                         if (result.extracted > 0) {
-                            state.inventory[result.type] += result.extracted;
+                            depot.deposit(result.type, result.extracted, inventory);
                         }
                         if (result.depleted) {
                             state.miningNodeId = null;
@@ -377,6 +429,11 @@
                         state.miningNodeId = null;
                     }
                 }
+
+                if (state.sessionTime - state.lastHudSync >= 0.1) {
+                    state.lastHudSync = state.sessionTime;
+                    syncHudMeta();
+                }
             },
             render: (renderCtx) => {
                 const pulse = 0.85 + 0.15 * Math.sin(state.sessionTime * 5);
@@ -384,7 +441,7 @@
                     hoveredTile: state.hoveredTile,
                     pulse,
                 });
-                drawPlayingHud(renderCtx);
+                drawTileInspector(renderCtx);
             },
         });
 
@@ -398,6 +455,9 @@
         });
 
         stateManager.registerHandler(GAME_STATES.GAMEOVER, {
+            update: (dt) => {
+                depot.update(dt);
+            },
             render: (renderCtx) => {
                 drawWorld(renderCtx, { hideBars: true });
             },
@@ -455,82 +515,54 @@
         }
     }
 
-    function drawPlayingHud(renderCtx) {
-        const pad = 16;
-
-        renderCtx.save();
-        renderCtx.textBaseline = "top";
-        renderCtx.textAlign = "left";
-        renderCtx.font = "600 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-        renderCtx.fillStyle = "rgba(219, 234, 254, 0.94)";
-        renderCtx.fillText(
-            `MISSION ${formatClock(state.sessionTime)}  |  SEED ${terrain.seed}  |  ZOOM ${Math.round(camera.zoom * 100)}%`,
-            pad,
-            pad
-        );
-
-        let cursorX = pad;
-        const rowY = pad + 20;
-        renderCtx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-
-        for (let i = 0; i < RESOURCE_ORDER.length; i++) {
-            const type = RESOURCE_ORDER[i];
-            const meta = resources.getMeta(type);
-            const mined = Math.floor(state.inventory[type]);
-
-            renderCtx.fillStyle = meta.color;
-            renderCtx.beginPath();
-            renderCtx.arc(cursorX + 4, rowY + 5.5, 3.5, 0, Math.PI * 2);
-            renderCtx.fill();
-
-            const text = `${meta.shortLabel} ${mined}`;
-            renderCtx.fillStyle = "rgba(226, 232, 240, 0.9)";
-            renderCtx.fillText(text, cursorX + 12, rowY);
-            cursorX += renderCtx.measureText(text).width + 22;
+    function drawTileInspector(renderCtx) {
+        if (!state.hoveredTile || !state.hoveredWorld) {
+            return;
         }
 
-        renderCtx.font = "400 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-        renderCtx.fillStyle = "rgba(125, 211, 252, 0.68)";
-        renderCtx.fillText(
-            "WASD/MMB: PAN  |  WHEEL: ZOOM  |  C: RESET VIEW  |  LMB: MINE",
-            cursorX,
-            rowY
-        );
+        const pad = 16;
+        const colStr = String(state.hoveredTile.col).padStart(2, "0");
+        const rowStr = String(state.hoveredTile.row).padStart(2, "0");
+        const wx = Math.round(state.hoveredWorld.x);
+        const wy = Math.round(state.hoveredWorld.y);
+        const node = resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row);
 
-        // Bottom-right hovered world + tile / resource node inspector
-        if (state.hoveredTile && state.hoveredWorld) {
-            const colStr = String(state.hoveredTile.col).padStart(2, "0");
-            const rowStr = String(state.hoveredTile.row).padStart(2, "0");
-            const wx = Math.round(state.hoveredWorld.x);
-            const wy = Math.round(state.hoveredWorld.y);
-            const node = resources.getNodeAt(state.hoveredTile.col, state.hoveredTile.row);
+        renderCtx.save();
+        renderCtx.textAlign = "right";
+        renderCtx.textBaseline = "bottom";
+        renderCtx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 
-            renderCtx.textAlign = "right";
-            renderCtx.textBaseline = "bottom";
-            renderCtx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-
-            if (node) {
-                const rMeta = resources.getMeta(node.type);
-                const status = node.depleted
-                    ? "DEPLETED"
-                    : `${Math.ceil(node.amount)}/${node.maxAmount} (${Math.round(node.ratio * 100)}%)`;
-                renderCtx.fillStyle = node.depleted
-                    ? "rgba(148, 163, 184, 0.85)"
-                    : rMeta.color;
-                renderCtx.fillText(
-                    `W(${wx},${wy})  TILE [${colStr},${rowStr}]  ${rMeta.label}  //  ${status}`,
-                    viewport.width - pad,
-                    viewport.height - pad
-                );
-            } else {
-                const tMeta = terrain.getMeta(state.hoveredTile.type);
-                renderCtx.fillStyle = `rgba(${tMeta.accentRgb}, 0.95)`;
-                renderCtx.fillText(
-                    `W(${wx},${wy})  TILE [${colStr},${rowStr}]  ${tMeta.label}  //  ${tMeta.status}`,
-                    viewport.width - pad,
-                    viewport.height - pad
-                );
-            }
+        if (depot.isOccupiedTile(state.hoveredTile.col, state.hoveredTile.row)) {
+            renderCtx.fillStyle = "#fbbf24";
+            renderCtx.fillText(
+                `W(${wx},${wy})  TILE [${colStr},${rowStr}]  COMMAND DEPOT  //  UNLOAD R=${depot.unloadRadiusTiles.toFixed(1)}t`,
+                viewport.width - pad,
+                viewport.height - pad
+            );
+        } else if (node) {
+            const rMeta = resources.getMeta(node.type);
+            const status = node.depleted
+                ? "DEPLETED"
+                : `${Math.ceil(node.amount)}/${node.maxAmount} (${Math.round(node.ratio * 100)}%)`;
+            renderCtx.fillStyle = node.depleted
+                ? "rgba(148, 163, 184, 0.85)"
+                : rMeta.color;
+            renderCtx.fillText(
+                `W(${wx},${wy})  TILE [${colStr},${rowStr}]  ${rMeta.label}  //  ${status}`,
+                viewport.width - pad,
+                viewport.height - pad
+            );
+        } else {
+            const tMeta = terrain.getMeta(state.hoveredTile.type);
+            const zoneTag = depot.isInUnloadZone(state.hoveredWorld.x, state.hoveredWorld.y)
+                ? "  •  UNLOAD ZONE"
+                : "";
+            renderCtx.fillStyle = `rgba(${tMeta.accentRgb}, 0.95)`;
+            renderCtx.fillText(
+                `W(${wx},${wy})  TILE [${colStr},${rowStr}]  ${tMeta.label}  //  ${tMeta.status}${zoneTag}`,
+                viewport.width - pad,
+                viewport.height - pad
+            );
         }
 
         renderCtx.restore();
@@ -633,6 +665,7 @@
             case "reset-camera":
                 camera.reset();
                 updateHoveredTile();
+                syncHudMeta();
                 render();
                 break;
             default:
@@ -651,7 +684,6 @@
         state.pointerX = sx;
         state.pointerY = sy;
 
-        // Middle-mouse button initiates clamped camera drag
         if (event.button === 1) {
             event.preventDefault();
             stopPointerMining();
@@ -733,6 +765,7 @@
 
         if (camera.handleWheel(sx, sy, event.deltaY, event.deltaMode)) {
             updateHoveredTile();
+            syncHudMeta();
         }
     }
 
@@ -785,6 +818,7 @@
                 event.preventDefault();
                 camera.reset();
                 updateHoveredTile();
+                syncHudMeta();
             }
             return;
         }
@@ -867,6 +901,7 @@
     }
 
     function init() {
+        syncInventoryHud();
         registerGameStates();
         bindEvents();
         resizeCanvas(true);
@@ -878,13 +913,13 @@
         GAME_STATES,
         TERRAIN_TYPES,
         RESOURCE_TYPES,
+        INVENTORY_KEYS,
         stateManager,
         camera,
         terrain,
         resources,
-        get inventory() {
-            return state.inventory;
-        },
+        depot,
+        inventory,
         start: () => stateManager.transition(GAME_STATES.PLAYING),
         pause: () => stateManager.transition(GAME_STATES.PAUSED),
         resume: () => stateManager.transition(GAME_STATES.PLAYING),
