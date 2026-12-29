@@ -316,6 +316,7 @@
             this.activeMiningNodeId = null;
             this.chargeTarget = null;
             this.activeChargeSource = null;
+            this.haulJob = null; // { kind: "PICKUP_OUTPUT"|"SUPPLY_INPUT", buildingId, resourceKey, x, y, col, row }
             this.path = [];
             this.pathIndex = 0;
 
@@ -396,6 +397,9 @@
             }
             if (nextState !== ROBOT_STATES.RETURNING) {
                 this.chargeTarget = null;
+            }
+            if (nextState === ROBOT_STATES.IDLE || nextState === ROBOT_STATES.BROKEN) {
+                this.haulJob = null;
             }
 
             if (
@@ -759,10 +763,217 @@
             return bestPreferred || bestAny;
         }
 
+        pickHaulerJob(buildings, inventory, robots) {
+            if (!buildings || typeof buildings.getFactoryJobs !== "function") {
+                return null;
+            }
+            const { pickupJobs, supplyJobs } = buildings.getFactoryJobs(inventory);
+
+            // Track factories already claimed by other haulers to spread workload evenly
+            const claimedIds = new Set();
+            if (Array.isArray(robots)) {
+                for (let i = 0; i < robots.length; i++) {
+                    const other = robots[i];
+                    if (other !== this && other.haulJob && other.state !== ROBOT_STATES.BROKEN) {
+                        claimedIds.add(other.haulJob.buildingId);
+                    }
+                }
+            }
+
+            // Priority 1: Pick up backlogged/accumulated outputs first
+            for (let i = 0; i < pickupJobs.length; i++) {
+                if (!claimedIds.has(pickupJobs[i].buildingId)) {
+                    return pickupJobs[i];
+                }
+            }
+            if (pickupJobs.length > 0) {
+                return pickupJobs[0];
+            }
+
+            // Priority 2: Supply starved factory input buffers from Command Depot
+            for (let i = 0; i < supplyJobs.length; i++) {
+                if (!claimedIds.has(supplyJobs[i].buildingId)) {
+                    return supplyJobs[i];
+                }
+            }
+            return supplyJobs.length > 0 ? supplyJobs[0] : null;
+        }
+
+        assignHaulJob(job, terrain, depot, buildings, pathfinder, resources, inventory) {
+            if (!job || this.state === ROBOT_STATES.BROKEN) {
+                return false;
+            }
+
+            // If supplying input, load raw feedstock straight from depot before departing
+            if (job.kind === "SUPPLY_INPUT") {
+                if (depot && depot.isInUnloadZone(this.position.x, this.position.y)) {
+                    const loadAmt = Math.min(this.cargoCapacity, job.needed, inventory.get(job.resourceKey));
+                    if (loadAmt <= 0 || !inventory.spend({ [job.resourceKey]: loadAmt })) {
+                        return false;
+                    }
+                    this.cargo.type = job.resourceKey;
+                    this.cargo.amount = loadAmt;
+                } else {
+                    // Go to depot first, then grab feedstock on arrival
+                    this.haulJob = { ...job, stage: "FETCH_FROM_DEPOT" };
+                    this.commandReturn(depot, `Fetching ${job.resourceKey.toUpperCase()}`, resources, terrain, pathfinder, buildings);
+                    return true;
+                }
+            }
+
+            this.haulJob = { ...job, stage: job.kind === "PICKUP_OUTPUT" ? "TO_PICKUP" : "TO_DELIVER" };
+            this.targetNodeId = null;
+            this.targetPos = { x: job.x, y: job.y };
+            this.setState(
+                ROBOT_STATES.MOVING_TO_MINE,
+                job.kind === "PICKUP_OUTPUT"
+                    ? `Pickup ${job.resourceKey.toUpperCase()}`
+                    : `Supplying ${job.resourceKey.toUpperCase()}`,
+                resources
+            );
+
+            if (pathfinder && terrain) {
+                const blockFn = this.getBuildingBlockFn(buildings);
+                const pfOpts = blockFn ? { isBuildingBlocked: blockFn } : {};
+                this.setPath(
+                    pathfinder.findWorldPath(
+                        this.position.x,
+                        this.position.y,
+                        job.col,
+                        job.row,
+                        terrain,
+                        depot,
+                        pfOpts
+                    )
+                );
+            } else {
+                this.clearPath();
+            }
+            return true;
+        }
+
+        updateHauler(dt, context) {
+            const { terrain, resources, depot, inventory, tracks, pathfinder, robots, particles, powerGrid, buildings } = context;
+
+            if (this.state === ROBOT_STATES.BROKEN || this.state === ROBOT_STATES.CHARGING) {
+                return false;
+            }
+
+            if (this.state === ROBOT_STATES.IDLE) {
+                this.velocity.x = 0;
+                this.velocity.y = 0;
+
+                if (depot && depot.isInUnloadZone(this.position.x, this.position.y)) {
+                    if (this.hasCargo) {
+                        this.unloadIntoDepot(depot, inventory, particles, resources);
+                    }
+                    if (this.batteryRatio < 0.99) {
+                        this.setState(ROBOT_STATES.CHARGING, "Recharging at depot", resources);
+                        return true;
+                    }
+                }
+
+                if (this.hasCargo && depot) {
+                    this.commandReturn(depot, "Delivering cargo", resources, terrain, pathfinder, buildings);
+                    return true;
+                }
+
+                if (this.isLowBattery && (depot || buildings)) {
+                    this.commandCharge(depot, buildings, terrain, resources, pathfinder, "Low battery");
+                    return true;
+                }
+
+                const job = this.pickHaulerJob(buildings, inventory, robots);
+                if (job) {
+                    this.assignHaulJob(job, terrain, depot, buildings, pathfinder, resources, inventory);
+                }
+                return true;
+            }
+
+            if (this.state === ROBOT_STATES.MOVING_TO_MINE && this.haulJob) {
+                const job = this.haulJob;
+                const b = buildings ? buildings.getBuildingById(job.buildingId) : null;
+                if (!b) {
+                    this.haulJob = null;
+                    if (this.hasCargo && depot) {
+                        this.commandReturn(depot, "Factory removed", resources, terrain, pathfinder, buildings);
+                    } else {
+                        this.setState(ROBOT_STATES.IDLE, "Factory removed", resources);
+                    }
+                    return true;
+                }
+
+                if (this.isLowBattery && (depot || buildings)) {
+                    this.haulJob = null;
+                    this.commandCharge(depot, buildings, terrain, resources, pathfinder, "Low battery");
+                    return true;
+                }
+
+                const remainingDist = this.followPath(b.x, b.y, dt, terrain, tracks, depot, robots);
+                if (this.drainBattery(this.moveDrainRate * dt, resources)) {
+                    return true;
+                }
+
+                if (remainingDist <= terrain.worldTileSize * 1.15) {
+                    this.clearPath();
+                    if (job.stage === "TO_PICKUP") {
+                        const taken = buildings.withdrawOutput(b, this.cargoCapacity - this.cargo.amount);
+                        if (taken > 0) {
+                            this.cargo.type = job.resourceKey;
+                            this.cargo.amount += taken;
+                            if (particles) {
+                                particles.spawnUnloadBurst(b.x, b.y, "#a78bfa", 6);
+                            }
+                            this.haulJob = null;
+                            this.commandReturn(
+                                depot,
+                                `Hauling ${job.resourceKey.toUpperCase()}`,
+                                resources,
+                                terrain,
+                                pathfinder,
+                                buildings
+                            );
+                        } else {
+                            this.haulJob = null;
+                            this.setState(ROBOT_STATES.IDLE, "Output empty", resources);
+                        }
+                    } else if (job.stage === "TO_DELIVER") {
+                        const accepted = buildings.depositInput(b, this.cargo.amount);
+                        if (accepted > 0) {
+                            this.cargo.amount = Math.max(0, this.cargo.amount - accepted);
+                            if (this.cargo.amount <= 0.001) {
+                                this.cargo.amount = 0;
+                                this.cargo.type = null;
+                            }
+                            if (particles) {
+                                particles.spawnUnloadBurst(b.x, b.y, "#facc15", 6);
+                            }
+                        }
+                        this.haulJob = null;
+                        if (this.hasCargo && depot) {
+                            this.commandReturn(depot, "Returning excess", resources, terrain, pathfinder, buildings);
+                        } else {
+                            this.setState(ROBOT_STATES.IDLE, "Factory supplied", resources);
+                        }
+                    }
+                }
+                return true;
+            }
+
+            return false;
+        }
+
         update(dt, context = {}) {
             const { terrain, resources, depot, inventory, tracks, pathfinder, robots, particles, powerGrid, buildings } = context;
             this.animTime += dt;
             this.timeInState += dt;
+
+            // Dedicated logistics AI for HAULER archetype
+            if (this.role === ROBOT_ROLES.HAULER) {
+                if (this.updateHauler(dt, context)) {
+                    return;
+                }
+            }
 
             switch (this.state) {
                 case ROBOT_STATES.IDLE: {
@@ -1205,13 +1416,22 @@
             ctx.fillStyle = isBroken ? "#fca5a5" : "rgba(186, 230, 253, 0.55)";
             ctx.fillRect(4.8, -4.0, 1.0, 8.0);
 
-            // Rear recessed cargo hopper showing live harvested resource fill
+            // Rear recessed cargo hopper showing live harvested/hauled resource fill
             ctx.fillStyle = "#090f1d";
             ctx.fillRect(-9.2, -5.2, 4.8, 10.4);
-            if (this.hasCargo && resources) {
-                const cargoMeta = resources.getMeta(this.cargo.type);
+            if (this.hasCargo) {
+                const cargoColors = {
+                    regolith: "#e2c799",
+                    REGOLITH: "#e2c799",
+                    ore: "#f59e0b",
+                    ILMENITE: "#f59e0b",
+                    ice: "#38bdf8",
+                    WATER_ICE: "#38bdf8",
+                    metal: "#cbd5e1",
+                    fuel: "#fb923c",
+                };
                 const fillH = 9.2 * this.cargoRatio;
-                ctx.fillStyle = cargoMeta ? cargoMeta.color : "#e2e8f0";
+                ctx.fillStyle = cargoColors[this.cargo.type] || "#e2e8f0";
                 ctx.fillRect(-8.6, 4.6 - fillH, 3.6, fillH);
             } else {
                 ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";

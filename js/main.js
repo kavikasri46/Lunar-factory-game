@@ -200,9 +200,42 @@
                 preferredResource: RESOURCE_TYPES.WATER_ICE,
                 autoDispatch: true,
             }),
+            new Robot({
+                id: 3,
+                name: "HL-01",
+                role: ROBOT_ROLES.HAULER,
+                x: depot.x,
+                y: depot.y + ts * 1.68,
+                heading: Math.PI * 0.5,
+                autoDispatch: true,
+            }),
         ];
         state.selectedRobotId = null;
         state.hoveredRobotId = null;
+    }
+
+    function deployHauler() {
+        const cost = { metal: 15 };
+        if (!inventory.spend(cost)) {
+            return false;
+        }
+        const id = robots.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+        const ts = terrain.worldTileSize;
+        const angle = (id * 1.1) % (Math.PI * 2);
+        const hauler = new Robot({
+            id,
+            name: `HL-${String(robots.filter((r) => r.role === ROBOT_ROLES.HAULER).length + 1).padStart(2, "0")}`,
+            role: ROBOT_ROLES.HAULER,
+            x: depot.x + Math.cos(angle) * ts * 1.65,
+            y: depot.y + Math.sin(angle) * ts * 1.65,
+            heading: angle,
+            autoDispatch: true,
+        });
+        robots.push(hauler);
+        particles.spawnUnloadBurst(hauler.position.x, hauler.position.y, "#a78bfa", 10);
+        syncInventoryHud();
+        syncHudMeta();
+        return true;
     }
 
     spawnStarterRobots();
@@ -925,7 +958,12 @@
             } else if (hoveredBuilding.type === BUILDING_TYPES.CHARGING_PAD) {
                 info = `INDUCTION PAD  -${cfg.demand} kW  •  R-CLICK SALVAGE`;
             } else {
-                info = `${hoveredBuilding.active ? "ACTIVE" : "STANDBY"}  -${cfg.demand} kW  •  R-CLICK SALVAGE`;
+                const status = hoveredBuilding.backlogged
+                    ? "BACKLOGGED"
+                    : hoveredBuilding.active
+                      ? "PROCESSING"
+                      : "STANDBY";
+                info = `${status}  IN ${Math.floor(hoveredBuilding.inputBuffer)}/${hoveredBuilding.inputCapacity}  OUT ${Math.floor(hoveredBuilding.outputBuffer)}/${hoveredBuilding.outputCapacity}`;
             }
             renderCtx.fillStyle = cfg.color;
             renderCtx.fillText(
@@ -1091,6 +1129,9 @@
                 break;
             case "cancel-build":
                 setBuildMode(null);
+                break;
+            case "spawn-hauler":
+                deployHauler();
                 break;
             default:
                 break;
@@ -1302,6 +1343,9 @@
                         ? null
                         : BUILDING_TYPES.CHARGING_PAD
                 );
+            } else if (key === "6") {
+                event.preventDefault();
+                deployHauler();
             } else if (key === "escape" && state.selectedBuildType) {
                 event.preventDefault();
                 setBuildMode(null);
