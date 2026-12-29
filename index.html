@@ -19,6 +19,7 @@
     <script src="js/hazards.js" defer></script>
     <script src="js/massDriver.js" defer></script>
     <script src="js/robot.js" defer></script>
+    <script src="js/fleetPanel.js" defer></script>
     <script src="js/main.js" defer></script>
 </head>
 
@@ -84,6 +85,59 @@
                     <span id="brownout-badge" class="brownout-badge hidden">BROWNOUT</span>
                 </div>
                 <div id="hud-meta" class="hud-meta">MISSION 00:00.0 | ZOOM 100% | WASD/MMB PAN</div>
+            </aside>
+
+            <!-- Collapsible right-side Fleet Control & Automation Panel -->
+            <aside id="fleet-panel" class="fleet-panel hidden" aria-label="Fleet control panel">
+                <div class="fleet-header">
+                    <span class="fleet-title">Fleet [Tab]</span>
+                    <button type="button" id="fleet-toggle-btn" class="fleet-toggle-btn">Hide</button>
+                </div>
+                <div id="fleet-panel-body" class="fleet-body">
+                    <div>
+                        <div class="fleet-section-lbl">Unit Counts</div>
+                        <div class="fleet-counts">
+                            <div class="fc-pill"><span id="fc-harvesters" class="fc-val" style="color:#facc15">2</span><span class="fc-lbl">HARV</span></div>
+                            <div class="fc-pill"><span id="fc-haulers" class="fc-val" style="color:#a78bfa">1</span><span class="fc-lbl">HAUL</span></div>
+                            <div class="fc-pill"><span id="fc-maint" class="fc-val" style="color:#2dd4bf">1</span><span class="fc-lbl">MAINT</span></div>
+                            <div class="fc-pill"><span id="fc-alerts" class="fc-val">0</span><span class="fc-lbl">ALRT</span></div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="fleet-section-lbl">Manufacture Units</div>
+                        <div class="fleet-mfg-grid">
+                            <button type="button" id="btn-mfg-harvester" class="mfg-btn">
+                                <span>+ Harvester</span><span class="mfg-cost">18 MTL</span>
+                            </button>
+                            <button type="button" id="btn-mfg-hauler" class="mfg-btn">
+                                <span>+ Hauler</span><span class="mfg-cost">15 MTL</span>
+                            </button>
+                            <button type="button" id="btn-mfg-maint" class="mfg-btn">
+                                <span>+ Maintenance</span><span class="mfg-cost">16 MTL</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="fleet-section-lbl">Resource Priority</div>
+                        <div class="priority-row">
+                            <button type="button" class="prio-btn is-active" data-priority="AUTO">AUTO</button>
+                            <button type="button" class="prio-btn" data-priority="ORE">ORE</button>
+                            <button type="button" class="prio-btn" data-priority="ICE">ICE</button>
+                            <button type="button" class="prio-btn" data-priority="REG">REG</button>
+                        </div>
+                        <div class="rules-row">
+                            <label class="rule-toggle"><input type="checkbox" id="rule-auto-repair" checked> Auto-Repair</label>
+                            <label class="rule-toggle"><input type="checkbox" id="rule-auto-clean" checked> Auto-Clean</label>
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="fleet-section-lbl">Battery &amp; Health</div>
+                        <div id="fleet-roster" class="fleet-roster"></div>
+                    </div>
+                </div>
             </aside>
 
             <!-- Bottom-center build toolbar shown during PLAYING -->
@@ -159,9 +213,9 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 21 // Mass Driver &amp; Victory Quota</p>
+                <p class="eyebrow">Phase 22 // Fleet Control &amp; Automation</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Build the [8] Mass Driver &amp; launch 3 cargo pods (20 MTL + 15 FUEL + 48kW surge) to win.</p>
+                <p class="panel-subtitle">Use the [Tab] Fleet Panel to manufacture units, toggle resource priorities, and monitor health.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>

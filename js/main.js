@@ -37,6 +37,8 @@
         ROBOT_ROLES,
         createTireTrackSystem,
         Robot,
+        createFleetPanel,
+        FLEET_UNIT_COSTS,
     } = window;
 
     if (!GAME_STATES || typeof createStateManager !== "function") {
@@ -74,6 +76,9 @@
     }
     if (!ROBOT_STATES || !ROBOT_ROLES || typeof Robot !== "function" || typeof createTireTrackSystem !== "function") {
         throw new Error("Lunar Factory: robot.js must load before main.js.");
+    }
+    if (typeof createFleetPanel !== "function") {
+        throw new Error("Lunar Factory: fleetPanel.js must load before main.js.");
     }
 
     const ui = {
@@ -202,6 +207,12 @@
         },
     });
     const tireTracks = createTireTrackSystem({ maxMarks: 1000, fadeDuration: 22 });
+    const fleetPanel = createFleetPanel({ startCollapsed: false });
+    const automationRules = {
+        resourcePriority: "AUTO",
+        autoRepair: true,
+        autoClean: true,
+    };
 
     /** @type {Array<Robot>} */
     let robots = [];
@@ -275,6 +286,60 @@
         particles.spawnUnloadBurst(bot.position.x, bot.position.y, "#2dd4bf", 10);
         syncInventoryHud();
         syncHudMeta();
+        return true;
+    }
+
+    function applyResourcePriority(priority) {
+        automationRules.resourcePriority = priority || "AUTO";
+        const autoRotation = [
+            RESOURCE_TYPES.ILMENITE,
+            RESOURCE_TYPES.WATER_ICE,
+            RESOURCE_TYPES.REGOLITH,
+        ];
+        const map = {
+            ORE: RESOURCE_TYPES.ILMENITE,
+            ICE: RESOURCE_TYPES.WATER_ICE,
+            REG: RESOURCE_TYPES.REGOLITH,
+        };
+        let harvIdx = 0;
+        for (let i = 0; i < robots.length; i++) {
+            const r = robots[i];
+            if (r.role !== ROBOT_ROLES.HARVESTER) {
+                continue;
+            }
+            const nextPref =
+                automationRules.resourcePriority === "AUTO"
+                    ? autoRotation[harvIdx % autoRotation.length]
+                    : map[automationRules.resourcePriority] || RESOURCE_TYPES.ILMENITE;
+            r.preferredResource = nextPref;
+            harvIdx++;
+        }
+    }
+
+    function deployHarvester() {
+        const cost = { metal: FLEET_UNIT_COSTS.HARVESTER };
+        if (!inventory.spend(cost)) {
+            return false;
+        }
+        const id = robots.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+        const ts = terrain.worldTileSize;
+        const angle = (id * 0.9) % (Math.PI * 2);
+        const count = robots.filter((r) => r.role === ROBOT_ROLES.HARVESTER).length + 1;
+        const bot = new Robot({
+            id,
+            name: `HV-${String(count).padStart(2, "0")}`,
+            role: ROBOT_ROLES.HARVESTER,
+            x: depot.x + Math.cos(angle) * ts * 1.65,
+            y: depot.y + Math.sin(angle) * ts * 1.65,
+            heading: angle,
+            autoDispatch: true,
+        });
+        robots.push(bot);
+        applyResourcePriority(automationRules.resourcePriority);
+        particles.spawnUnloadBurst(bot.position.x, bot.position.y, "#facc15", 10);
+        syncInventoryHud();
+        syncHudMeta();
+        fleetPanel.update(robots, inventory, state.selectedRobotId, automationRules);
         return true;
     }
 
@@ -646,6 +711,10 @@
         if (ui.buildToolbar) {
             ui.buildToolbar.classList.toggle("hidden", !isPlaying);
         }
+        fleetPanel.syncVisibility(isPlaying);
+        if (isPlaying) {
+            fleetPanel.update(robots, inventory, state.selectedRobotId, automationRules);
+        }
         if (ui.panelPaused) {
             ui.panelPaused.classList.toggle("hidden", !isPaused);
         }
@@ -878,6 +947,7 @@
                     particles,
                     powerGrid,
                     buildings,
+                    automationRules,
                 };
                 for (let i = 0; i < robots.length; i++) {
                     robots[i].update(dt, robotContext);
@@ -921,6 +991,7 @@
                     state.lastHudSync = state.sessionTime;
                     syncPowerHud();
                     syncHudMeta();
+                    fleetPanel.update(robots, inventory, state.selectedRobotId, automationRules);
                 }
             },
             render: (renderCtx) => {
@@ -1553,6 +1624,9 @@
                         ? null
                         : BUILDING_TYPES.MASS_DRIVER
                 );
+            } else if (key === "tab") {
+                event.preventDefault();
+                fleetPanel.toggleCollapsed();
             } else if (key === "u") {
                 event.preventDefault();
                 massDriver.startLaunch({ inventory, powerGrid, buildings });
@@ -1589,6 +1663,29 @@
     }
 
     function bindEvents() {
+        fleetPanel.bindEvents({
+            onBuildHarvester: deployHarvester,
+            onBuildHauler: deployHauler,
+            onBuildMaintenance: deployMaintenanceBot,
+            onPriorityChange: (prio) => {
+                applyResourcePriority(prio);
+                fleetPanel.update(robots, inventory, state.selectedRobotId, automationRules);
+            },
+            onRuleChange: (ruleKey, value) => {
+                automationRules[ruleKey] = value;
+            },
+            onSelectRobot: (id) => {
+                const bot = robots.find((r) => r.id === id);
+                if (!bot) {
+                    return;
+                }
+                state.selectedRobotId = bot.id;
+                camera.panByWorld(bot.position.x - camera.x, bot.position.y - camera.y);
+                updateHoveredTile();
+                fleetPanel.update(robots, inventory, state.selectedRobotId, automationRules);
+            },
+        });
+
         document.querySelectorAll("[data-action]").forEach((button) => {
             button.addEventListener("click", () => {
                 handleAction(button.getAttribute("data-action"));
@@ -1698,6 +1795,8 @@
         particles,
         hazards,
         massDriver,
+        fleetPanel,
+        automationRules,
         tireTracks,
         get robots() {
             return robots;

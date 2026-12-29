@@ -1034,7 +1034,12 @@
             return false;
         }
 
-        pickMaintenanceTarget(robots, buildings, terrain) {
+        pickMaintenanceTarget(robots, buildings, terrain, rules = {}) {
+            const allowRepair = rules.autoRepair !== undefined ? Boolean(rules.autoRepair) : true;
+            const allowClean = rules.autoClean !== undefined ? Boolean(rules.autoClean) : true;
+            if (!allowRepair && !allowClean) {
+                return null;
+            }
             let best = null;
             let bestScore = -Infinity;
 
@@ -1045,8 +1050,8 @@
                     if (other === this || other.id === this.id) {
                         continue;
                     }
-                    const needsRepair = other.state === ROBOT_STATES.BROKEN || other.healthRatio < 0.85;
-                    const needsClean = other.dust >= 0.35 && other.state !== ROBOT_STATES.BROKEN;
+                    const needsRepair = allowRepair && (other.state === ROBOT_STATES.BROKEN || other.healthRatio < 0.85);
+                    const needsClean = allowClean && other.dust >= 0.35 && other.state !== ROBOT_STATES.BROKEN;
                     if (!needsRepair && !needsClean) {
                         continue;
                     }
@@ -1073,8 +1078,8 @@
             if (buildings && Array.isArray(buildings.list)) {
                 for (let i = 0; i < buildings.list.length; i++) {
                     const b = buildings.list[i];
-                    const needsRepair = b.health < b.maxHealth;
-                    const needsClean = b.type === "SOLAR_PANEL" && (b.dust || 0) >= 0.22;
+                    const needsRepair = allowRepair && b.health < b.maxHealth;
+                    const needsClean = allowClean && b.type === "SOLAR_PANEL" && (b.dust || 0) >= 0.22;
                     if (!needsRepair && !needsClean) {
                         continue;
                     }
@@ -1101,7 +1106,7 @@
         }
 
         updateMaintenance(dt, context) {
-            const { terrain, resources, depot, tracks, pathfinder, robots, particles, powerGrid, buildings } = context;
+            const { terrain, resources, depot, tracks, pathfinder, robots, particles, powerGrid, buildings, automationRules } = context;
 
             if (this.state === ROBOT_STATES.BROKEN || this.state === ROBOT_STATES.CHARGING) {
                 return false;
@@ -1121,7 +1126,7 @@
                     return true;
                 }
 
-                const target = this.pickMaintenanceTarget(robots, buildings, terrain);
+                const target = this.pickMaintenanceTarget(robots, buildings, terrain, automationRules || {});
                 if (target) {
                     this.serviceTarget = target;
                     this.serviceTimer = 0;
