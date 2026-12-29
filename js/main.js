@@ -266,8 +266,9 @@
             ui.brownoutBadge.classList.toggle("hidden", !snap.isBrownout);
         }
         if (ui.dayPhaseBadge) {
-            ui.dayPhaseBadge.textContent = snap.dayPhase;
-            ui.dayPhaseBadge.classList.toggle("is-dusk", snap.dayPhase === "DUSK");
+            const cyclePct = Math.round(snap.cycleProgress * 100);
+            ui.dayPhaseBadge.textContent = `SOL ${snap.dayCount} • ${snap.dayPhase} ${cyclePct}%`;
+            ui.dayPhaseBadge.classList.toggle("is-dusk", snap.dayPhase === "DUSK" || snap.dayPhase === "DAWN");
             ui.dayPhaseBadge.classList.toggle("is-night", snap.dayPhase === "NIGHT");
         }
         if (ui.brownoutVignette) {
@@ -552,6 +553,66 @@
         }
     }
 
+    function renderLunarShadowOverlay(renderCtx) {
+        const term = powerGrid.terminator;
+        const w = terrain.worldWidth;
+        const h = terrain.worldHeight;
+        const tilt = h * 0.22; // angled orbital shadow matching NW sun vector
+        const softBand = w * 0.14;
+        const nightFill = "rgba(2, 5, 16, 0.72)";
+        const twilightEdge = "rgba(42, 48, 96, 0.28)";
+
+        if (term.mode === "DAY" && powerGrid.sunlight >= 0.99) {
+            return;
+        }
+
+        renderCtx.save();
+        renderCtx.beginPath();
+        renderCtx.rect(0, 0, w, h);
+        renderCtx.clip();
+
+        if (term.mode === "NIGHT" || (term.mode === "OVERRIDE" && term.darkness >= 0.98)) {
+            renderCtx.fillStyle = nightFill;
+            renderCtx.fillRect(0, 0, w, h);
+            renderCtx.restore();
+            return;
+        }
+
+        if (term.mode === "OVERRIDE") {
+            renderCtx.fillStyle = `rgba(2, 5, 16, ${(term.darkness * 0.72).toFixed(3)})`;
+            renderCtx.fillRect(0, 0, w, h);
+            renderCtx.restore();
+            return;
+        }
+
+        // Dynamic sweeping angled terminator front (left -> right)
+        const edgeX = term.edge * w;
+        const grad = renderCtx.createLinearGradient(
+            edgeX - softBand,
+            0,
+            edgeX + softBand + tilt,
+            h * 0.4
+        );
+
+        if (term.mode === "DUSK") {
+            // Left of terminator is night; right side remains sunlit
+            grad.addColorStop(0, nightFill);
+            grad.addColorStop(0.42, nightFill);
+            grad.addColorStop(0.62, twilightEdge);
+            grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+        } else {
+            // DAWN: Left side clears into sunlight; receding shadow drifts right
+            grad.addColorStop(0, "rgba(0, 0, 0, 0)");
+            grad.addColorStop(0.38, twilightEdge);
+            grad.addColorStop(0.58, nightFill);
+            grad.addColorStop(1, nightFill);
+        }
+
+        renderCtx.fillStyle = grad;
+        renderCtx.fillRect(0, 0, w, h);
+        renderCtx.restore();
+    }
+
     function drawWorld(renderCtx, options = {}) {
         renderCtx.save();
         camera.applyTransform(renderCtx);
@@ -580,15 +641,14 @@
             });
         }
 
-        // Subtle lunar dusk/night darkness overlay across the map
-        const nightFactor = Math.max(0, 1 - powerGrid.sunlight);
-        if (nightFactor > 0.02) {
-            const darknessAlpha = nightFactor * 0.56;
-            renderCtx.fillStyle = `rgba(3, 6, 18, ${darknessAlpha.toFixed(3)})`;
-            renderCtx.fillRect(0, 0, terrain.worldWidth, terrain.worldHeight);
-        }
+        // Dynamic sweeping lunar day/night terminator shadow overlay
+        renderLunarShadowOverlay(renderCtx);
 
-        // Luminous elements stay bright & glowing above the night veil
+        // Luminous elements stay bright & glowing above the shadow overlay
+        depot.renderBeaconGlow(renderCtx, {
+            zoom: camera.zoom,
+            brownout: powerGrid.isBrownout,
+        });
         buildings.renderGlowLayer(renderCtx, terrain, powerGrid);
         for (let i = 0; i < robots.length; i++) {
             robots[i].renderHeadingGlow(renderCtx);
@@ -1016,6 +1076,10 @@
             case "toggle-eclipse":
                 toggleEclipse();
                 break;
+            case "skip-phase":
+                powerGrid.skipToNextPhase();
+                syncPowerHud();
+                break;
             case "cancel-build":
                 setBuildMode(null);
                 break;
@@ -1230,6 +1294,10 @@
             } else if (key === "l") {
                 event.preventDefault();
                 toggleEclipse();
+            } else if (key === "t") {
+                event.preventDefault();
+                powerGrid.skipToNextPhase();
+                syncPowerHud();
             }
             return;
         }

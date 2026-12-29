@@ -77,7 +77,7 @@
                         </span>
                         <span id="pwr-bat-pct" class="power-val">72%</span>
                     </span>
-                    <span id="day-phase-badge" class="day-phase-badge">DAY</span>
+                    <span id="day-phase-badge" class="day-phase-badge">SOL 1 • DAY</span>
                     <span id="brownout-badge" class="brownout-badge hidden">BROWNOUT</span>
                 </div>
                 <div id="hud-meta" class="hud-meta">MISSION 00:00.0 | ZOOM 100% | WASD/MMB PAN</div>
@@ -100,8 +100,11 @@
 
             <!-- Top-right quick controls shown during PLAYING -->
             <div id="playing-controls" class="playing-controls hidden">
-                <button type="button" class="btn btn-ghost" data-action="toggle-eclipse" title="Simulate solar eclipse / brownout (L)">
-                    Eclipse
+                <button type="button" class="btn btn-ghost" data-action="skip-phase" title="Advance lunar cycle phase (T)">
+                    Next Phase
+                </button>
+                <button type="button" class="btn btn-ghost" data-action="toggle-eclipse" title="Simulate solar eclipse / night (L)">
+                    Night
                 </button>
                 <button type="button" class="btn btn-ghost" data-action="reset-camera" title="Reset Camera View (C)">
                     Reset View
@@ -119,9 +122,9 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 12 // Solar Panels &amp; Battery Banks</p>
+                <p class="eyebrow">Phase 13 // Lunar Day / Night Cycle</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Build [1] Solar Panels &amp; [2] Battery Banks. Press L to toggle lunar night.</p>
+                <p class="panel-subtitle">Dynamic orbital shadow sweep online. Press T to jump phases or L to toggle night.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>

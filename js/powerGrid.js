@@ -35,8 +35,11 @@
 
         let chargingDemand = 0;
         let cycleTime = 0;
+        let totalCycleTime = 0;
+        let dayCount = 1;
         let sunlight = 1;
-        let solarOverride = null; // optional manual override [0..1] for eclipse/brownout testing
+        let terminatorState = { mode: "DAY", edge: 0, darkness: 0 };
+        let solarOverride = null; // optional manual override [0..1] for eclipse/night testing
         let forcedLoad = 0; // optional manual spike load for testing
 
         let solarOutput = 0;
@@ -102,25 +105,55 @@
             recalculate();
         }
 
-        function computeSunlight() {
+        function smoothstep(t) {
+            const c = Math.min(1, Math.max(0, t));
+            return c * c * (3 - 2 * c);
+        }
+
+        function computeCycleState() {
             if (solarOverride !== null) {
+                const d = Math.max(0, 1 - solarOverride);
+                terminatorState = {
+                    mode: solarOverride <= 0.02 ? "NIGHT" : solarOverride < 0.98 ? "OVERRIDE" : "DAY",
+                    edge: solarOverride <= 0.02 ? 1.25 : -0.25,
+                    darkness: d,
+                };
                 return solarOverride;
             }
-            // Lunar day plateau -> dusk transition -> true night (0 solar) -> dawn
-            const phase = (cycleTime / cycleDuration) * Math.PI * 2;
-            const raw = Math.cos(phase);
-            if (raw <= -0.22) {
-                return minSunlight; // True lunar night: solar output disabled
+
+            const p = (cycleTime % cycleDuration) / cycleDuration;
+
+            // 0.00 - 0.36: Full lunar DAY
+            if (p < 0.36) {
+                terminatorState = { mode: "DAY", edge: -0.25, darkness: 0 };
+                return 1;
             }
-            if (raw >= 0.35) {
-                return 1; // Full lunar sunlight
+            // 0.36 - 0.56: Dusk terminator sweeps left -> right across the sector
+            if (p < 0.56) {
+                const t = (p - 0.36) / 0.2;
+                terminatorState = { mode: "DUSK", edge: -0.18 + t * 1.36, darkness: smoothstep(t) };
+                const sun = minSunlight + (1 - minSunlight) * (1 - smoothstep(t));
+                return sun;
             }
-            const t = (raw + 0.22) / 0.57;
-            const smooth = t * t * (3 - 2 * t);
-            return minSunlight + (1 - minSunlight) * smooth;
+            // 0.56 - 0.80: True lunar NIGHT (solar output completely disabled)
+            if (p < 0.8) {
+                terminatorState = { mode: "NIGHT", edge: 1.25, darkness: 1 };
+                return minSunlight;
+            }
+            // 0.80 - 1.00: Dawn terminator sweeps left -> right clearing the night shadow
+            const t = (p - 0.8) / 0.2;
+            terminatorState = { mode: "DAWN", edge: -0.18 + t * 1.36, darkness: 1 - smoothstep(t) };
+            return minSunlight + (1 - minSunlight) * smoothstep(t);
+        }
+
+        function computeSunlight() {
+            return computeCycleState();
         }
 
         function getDayPhase() {
+            if (terminatorState.mode === "DUSK" || terminatorState.mode === "DAWN") {
+                return terminatorState.mode;
+            }
             if (sunlight <= 0.02) {
                 return "NIGHT";
             }
@@ -128,6 +161,18 @@
                 return "DUSK";
             }
             return "DAY";
+        }
+
+        function skipToNextPhase() {
+            solarOverride = null;
+            forcedLoad = 0;
+            const p = (cycleTime % cycleDuration) / cycleDuration;
+            let nextP = 0.05;
+            if (p < 0.36) nextP = 0.42; // jump into dusk terminator sweep
+            else if (p < 0.56) nextP = 0.62; // jump into full night
+            else if (p < 0.8) nextP = 0.86; // jump into dawn terminator sweep
+            cycleTime = nextP * cycleDuration;
+            recalculate();
         }
 
         function recalculate() {
@@ -151,6 +196,11 @@
 
         function update(dt) {
             cycleTime += dt;
+            totalCycleTime += dt;
+            if (cycleTime >= cycleDuration) {
+                cycleTime %= cycleDuration;
+                dayCount++;
+            }
             recalculate();
 
             // Integrate net energy flow into battery bank (kW * s scaled cleanly for gameplay feel)
@@ -174,7 +224,7 @@
             }
 
             if (isBrownout) {
-                warningPulse = 0.5 + 0.5 * Math.sin(cycleTime * 8.5);
+                warningPulse = 0.5 + 0.5 * Math.sin(totalCycleTime * 8.5);
             } else {
                 warningPulse = 0;
             }
@@ -182,6 +232,8 @@
 
         function reset(nextInitialBattery) {
             cycleTime = 0;
+            totalCycleTime = 0;
+            dayCount = 1;
             solarOverride = null;
             forcedLoad = 0;
             chargingDemand = 0;
@@ -206,6 +258,11 @@
                 batteryCapacity,
                 batteryRatio,
                 sunlight,
+                cycleTime,
+                cycleDuration,
+                cycleProgress: (cycleTime % cycleDuration) / cycleDuration,
+                dayCount,
+                terminator: { ...terminatorState },
                 dayPhase: getDayPhase(),
                 isNight: sunlight <= 0.02,
                 isBrownout,
@@ -245,6 +302,21 @@
             get sunlight() {
                 return sunlight;
             },
+            get cycleTime() {
+                return cycleTime;
+            },
+            get cycleDuration() {
+                return cycleDuration;
+            },
+            get cycleProgress() {
+                return (cycleTime % cycleDuration) / cycleDuration;
+            },
+            get dayCount() {
+                return dayCount;
+            },
+            get terminator() {
+                return { ...terminatorState };
+            },
             get dayPhase() {
                 return getDayPhase();
             },
@@ -268,6 +340,7 @@
             setChargingDemand,
             setSunlightOverride,
             setForcedLoad,
+            skipToNextPhase,
             update,
             reset,
             getSnapshot,

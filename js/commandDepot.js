@@ -566,7 +566,7 @@
             }
         }
 
-        return Object.freeze({
+            return Object.freeze({
             x,
             y,
             width,
@@ -586,6 +586,7 @@
             deposit,
             update,
             render,
+            renderBeaconGlow: (ctx, options = {}) => drawAmberBeacon(ctx, options.zoom || 1, Boolean(options.brownout)),
         });
     }
 
