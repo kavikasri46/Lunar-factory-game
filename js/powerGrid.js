@@ -57,8 +57,22 @@
                 label,
                 output: Math.max(0, Number(outputKw) || 0),
                 isSolar: Boolean(isSolar),
+                efficiency: 1,
             });
             recalculate();
+        }
+
+        function setSourceEfficiency(id, efficiency) {
+            const src = sources.get(id);
+            if (!src) {
+                return false;
+            }
+            const next = Math.min(1, Math.max(0, Number(efficiency) || 0));
+            if (Math.abs(src.efficiency - next) > 0.001) {
+                src.efficiency = next;
+                recalculate();
+            }
+            return true;
         }
 
         function unregisterSource(id) {
@@ -180,7 +194,8 @@
 
             let nextSolar = 0;
             sources.forEach((src) => {
-                nextSolar += src.isSolar ? src.output * sunlight : src.output;
+                const eff = src.efficiency !== undefined ? src.efficiency : 1;
+                nextSolar += src.isSolar ? src.output * sunlight * eff : src.output * eff;
             });
 
             let nextBuildingDemand = 0;
@@ -333,6 +348,7 @@
                 return solarOverride !== null;
             },
             registerSource,
+            setSourceEfficiency,
             unregisterSource,
             registerConsumer,
             unregisterConsumer,

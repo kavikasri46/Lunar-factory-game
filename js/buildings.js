@@ -286,6 +286,8 @@
                 cycleTimer: 0,
                 cycleProgress: 0,
                 active: false,
+                dust: 0,
+                efficiency: 1,
                 inputBuffer: 0,
                 altInputBuffer: 0,
                 outputBuffer: 0,
@@ -477,6 +479,45 @@
             return { pickupJobs, supplyJobs };
         }
 
+        function cleanBuilding(buildingOrId, context = {}) {
+            const b = typeof buildingOrId === "number" ? getBuildingById(buildingOrId) : buildingOrId;
+            if (!b || b.dust <= 0.01) {
+                return false;
+            }
+            const { powerGrid, particles } = context;
+            b.dust = 0;
+            b.efficiency = 1;
+            if (powerGrid && typeof powerGrid.setSourceEfficiency === "function") {
+                powerGrid.setSourceEfficiency(`bld-${b.id}`, 1);
+            }
+            if (particles) {
+                particles.spawnSparks(b.x, b.y, {
+                    count: 8,
+                    color: "#e2e8f0",
+                    accentColor: "#94a3b8",
+                    speed: 44,
+                });
+            }
+            rings.push({
+                x: b.x,
+                y: b.y,
+                age: 0,
+                maxAge: 0.4,
+                color: "186, 230, 253",
+            });
+            return true;
+        }
+
+        function cleanAll(context = {}) {
+            let cleaned = 0;
+            for (let i = 0; i < buildings.length; i++) {
+                if (cleanBuilding(buildings[i], context)) {
+                    cleaned++;
+                }
+            }
+            return cleaned;
+        }
+
         function update(dt, context = {}) {
             animTime += dt;
 
@@ -497,6 +538,16 @@
             for (let i = 0; i < buildings.length; i++) {
                 const b = buildings[i];
                 const cfg = BUILDING_CONFIG[b.type];
+
+                // Gradual lunar dust coating on exposed solar panels
+                if (cfg.solarOutput > 0) {
+                    b.dust = Math.min(1, b.dust + dt * 0.011);
+                    b.efficiency = 1 - b.dust * 0.6; // down to 40% when heavily dust-coated
+                    if (powerGrid && typeof powerGrid.setSourceEfficiency === "function") {
+                        powerGrid.setSourceEfficiency(`bld-${b.id}`, b.efficiency);
+                    }
+                }
+
                 if (!cfg.cycleDuration) {
                     b.active = cfg.solarOutput > 0 ? (powerGrid ? powerGrid.sunlight > 0.02 : true) : powered;
                     continue;
@@ -540,7 +591,7 @@
             }
         }
 
-        function drawSolarPanel(ctx, x, y, tileSize, sunlight, zoom, ghost = false) {
+        function drawSolarPanel(ctx, x, y, tileSize, sunlight, zoom, ghost = false, dust = 0) {
             const w = tileSize * 0.84;
             const h = tileSize * 0.72;
             const left = x - w * 0.5;
@@ -572,7 +623,7 @@
             ctx.strokeRect(left, top, w, h);
 
             ctx.strokeStyle = lit
-                ? `rgba(125, 211, 252, ${(0.3 + sunlight * 0.45).toFixed(3)})`
+                ? `rgba(125, 211, 252, ${((0.3 + sunlight * 0.45) * (1 - dust * 0.65)).toFixed(3)})`
                 : "rgba(100, 116, 139, 0.28)";
             ctx.lineWidth = Math.max(0.7, 0.9 / zoom);
             ctx.beginPath();
@@ -589,7 +640,7 @@
             ctx.stroke();
 
             if (lit && !ghost) {
-                ctx.fillStyle = `rgba(254, 249, 195, ${(sunlight * 0.16).toFixed(3)})`;
+                ctx.fillStyle = `rgba(254, 249, 195, ${(sunlight * 0.16 * (1 - dust * 0.85)).toFixed(3)})`;
                 ctx.beginPath();
                 ctx.moveTo(left + 2, top + 2);
                 ctx.lineTo(left + w * 0.65, top + 2);
@@ -599,8 +650,22 @@
                 ctx.fill();
             }
 
+            // Matte lunar dust coating gradually dulls the solar cells
+            if (!ghost && dust > 0.03) {
+                ctx.fillStyle = `rgba(148, 154, 166, ${(dust * 0.68).toFixed(3)})`;
+                ctx.fillRect(left + 1, top + 1, w - 2, h - 2);
+
+                ctx.fillStyle = `rgba(196, 200, 208, ${(dust * 0.45).toFixed(3)})`;
+                const specks = Math.floor(dust * 10);
+                for (let s = 0; s < specks; s++) {
+                    const sx = left + 4 + ((s * 17) % Math.max(1, Math.floor(w - 8)));
+                    const sy = top + 4 + ((s * 11 + 5) % Math.max(1, Math.floor(h - 8)));
+                    ctx.fillRect(sx, sy, 2, 1.5);
+                }
+            }
+
             if (!ghost) {
-                ctx.fillStyle = lit ? "#facc15" : "#475569";
+                ctx.fillStyle = dust >= 0.55 ? "#fb923c" : lit ? "#facc15" : "#475569";
                 ctx.beginPath();
                 ctx.arc(left + w - 5, top + h - 5, 2.2, 0, Math.PI * 2);
                 ctx.fill();
@@ -818,7 +883,7 @@
 
         function drawStructureByType(ctx, type, x, y, tileSize, stateInfo, zoom, ghost = false) {
             if (type === BUILDING_TYPES.SOLAR_PANEL) {
-                drawSolarPanel(ctx, x, y, tileSize, stateInfo.sunlight, zoom, ghost);
+                drawSolarPanel(ctx, x, y, tileSize, stateInfo.sunlight, zoom, ghost, stateInfo.dust || 0);
             } else if (type === BUILDING_TYPES.BATTERY_BANK) {
                 drawBatteryBank(ctx, x, y, tileSize, stateInfo.batteryRatio, stateInfo.isBrownout, zoom, ghost);
             } else if (type === BUILDING_TYPES.ORE_SMELTER) {
@@ -918,7 +983,7 @@
                     b.x,
                     b.y,
                     tileSize,
-                    { sunlight, batteryRatio, isBrownout, active: b.active },
+                    { sunlight, batteryRatio, isBrownout, active: b.active, dust: b.dust || 0 },
                     zoom,
                     false
                 );
@@ -1180,6 +1245,8 @@
             depositInput,
             withdrawOutput,
             getFactoryJobs,
+            cleanBuilding,
+            cleanAll,
             canPlace,
             place,
             removeAt,

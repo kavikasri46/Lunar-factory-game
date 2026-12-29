@@ -270,9 +270,10 @@
             this.turnRate = Number.isFinite(options.turnRate) ? options.turnRate : roleDefaults.turnRate;
             this.radius = options.radius || 11.5;
 
-            // Tire track spacing accumulator
+            // Tire track spacing accumulator & lunar dust accumulation
             this.trackDistanceAccum = 0;
             this.trackSpacing = Number.isFinite(options.trackSpacing) ? options.trackSpacing : 6.2;
+            this.dust = Number.isFinite(options.dust) ? Math.min(1, Math.max(0, options.dust)) : 0;
 
             // Power / battery
             this.maxBattery = Number.isFinite(options.maxBattery) ? options.maxBattery : roleDefaults.maxBattery;
@@ -351,6 +352,30 @@
 
         get isLowBattery() {
             return this.batteryRatio <= this.lowBatteryThreshold;
+        }
+
+        get dustSpeedFactor() {
+            return 1 - this.dust * 0.42; // down to 58% movement speed when heavily dusty
+        }
+
+        get effectiveSpeed() {
+            return this.speed * this.dustSpeedFactor;
+        }
+
+        clean(particles = null) {
+            if (this.dust <= 0.01) {
+                return false;
+            }
+            this.dust = 0;
+            if (particles && typeof particles.spawnSparks === "function") {
+                particles.spawnSparks(this.position.x, this.position.y, {
+                    count: 6,
+                    color: "#e2e8f0",
+                    accentColor: "#94a3b8",
+                    speed: 38,
+                });
+            }
+            return true;
         }
 
         get miningProgress() {
@@ -694,7 +719,7 @@
             this.heading = rotateToward(this.heading, desiredAngle, this.turnRate * dt);
             const alignment = Math.max(0.28, Math.cos(normalizeAngle(desiredAngle - this.heading)));
 
-            const stepSpeed = this.speed * alignment;
+            const stepSpeed = this.effectiveSpeed * alignment;
             const moveDist = Math.min(dist, stepSpeed * dt);
 
             const prevX = this.position.x;
@@ -967,6 +992,18 @@
             const { terrain, resources, depot, inventory, tracks, pathfinder, robots, particles, powerGrid, buildings } = context;
             this.animTime += dt;
             this.timeInState += dt;
+
+            // Accumulate lunar dust on active rovers (moving/mining), wash clean while charging at pads/depot
+            if (
+                this.state === ROBOT_STATES.MOVING_TO_MINE ||
+                this.state === ROBOT_STATES.RETURNING
+            ) {
+                this.dust = Math.min(1, this.dust + dt * 0.014);
+            } else if (this.state === ROBOT_STATES.MINING) {
+                this.dust = Math.min(1, this.dust + dt * 0.022);
+            } else if (this.state === ROBOT_STATES.CHARGING && this.dust > 0) {
+                this.dust = Math.max(0, this.dust - dt * 0.14);
+            }
 
             // Dedicated logistics AI for HAULER archetype
             if (this.role === ROBOT_ROLES.HAULER) {
@@ -1439,6 +1476,16 @@
                 ctx.strokeRect(-8.6, -4.6, 3.6, 9.2);
             }
 
+            // Subtle matte lunar dust film coating active rover body & visor
+            if (!isBroken && this.dust > 0.04) {
+                ctx.fillStyle = `rgba(148, 154, 166, ${(this.dust * 0.62).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.roundRect
+                    ? ctx.roundRect(-10, -7.2, 20, 14.4, 3)
+                    : ctx.rect(-10, -7.2, 20, 14.4);
+                ctx.fill();
+            }
+
             // Top directional status strobe beacon
             const ledBlink = isBroken ? Math.sin(this.animTime * 12) > 0 : true;
             ctx.fillStyle = ledBlink ? STATE_BADGE_COLORS[this.state] : "#450a0a";
@@ -1635,6 +1682,8 @@
                 battery: this.battery,
                 maxBattery: this.maxBattery,
                 batteryRatio: this.batteryRatio,
+                dust: this.dust,
+                effectiveSpeed: this.effectiveSpeed,
                 cargo: { ...this.cargo },
                 cargoCapacity: this.cargoCapacity,
                 targetNodeId: this.targetNodeId,

@@ -901,12 +901,14 @@
 
         if (inspectedRobot) {
             const batPct = Math.round(inspectedRobot.batteryRatio * 100);
+            const dustPct = Math.round((inspectedRobot.dust || 0) * 100);
+            const spdPct = Math.round((inspectedRobot.dustSpeedFactor || 1) * 100);
             const cargoText = `${Math.floor(inspectedRobot.cargo.amount)}/${inspectedRobot.cargoCapacity}`;
             renderCtx.fillStyle = inspectedRobot.state === ROBOT_STATES.BROKEN
                 ? "#f87171"
                 : inspectedRobot.roleConfig.color;
             renderCtx.fillText(
-                `${inspectedRobot.name} [${inspectedRobot.role}]  ${inspectedRobot.state}  |  BAT ${batPct}%  |  CARGO ${cargoText}`,
+                `${inspectedRobot.name} [${inspectedRobot.role}]  ${inspectedRobot.state}  |  BAT ${batPct}%  |  CARGO ${cargoText}  |  DUST ${dustPct}% (${spdPct}% SPD)`,
                 viewport.width - pad,
                 viewport.height - pad
             );
@@ -950,9 +952,12 @@
             const cfg = BUILDING_CONFIG[hoveredBuilding.type];
             let info = "";
             if (cfg.solarOutput > 0) {
-                info = powerGrid.isNight
+                const effPct = Math.round((hoveredBuilding.efficiency !== undefined ? hoveredBuilding.efficiency : 1) * 100);
+                const dustPct = Math.round((hoveredBuilding.dust || 0) * 100);
+                const out = powerGrid.isNight
                     ? "OFFLINE (NIGHT)"
-                    : `+${(cfg.solarOutput * powerGrid.sunlight).toFixed(1)} kW`;
+                    : `+${(cfg.solarOutput * powerGrid.sunlight * (hoveredBuilding.efficiency || 1)).toFixed(1)} kW`;
+                info = `${out}  •  EFF ${effPct}%  DUST ${dustPct}%${dustPct >= 10 ? " (CLICK CLEAN)" : ""}`;
             } else if (cfg.batteryBonus > 0) {
                 info = `+${cfg.batteryBonus} kWh BUFFER (${Math.round(powerGrid.batteryRatio * 100)}%)`;
             } else if (hoveredBuilding.type === BUILDING_TYPES.CHARGING_PAD) {
@@ -1096,6 +1101,15 @@
         syncHudMeta();
     }
 
+    function cleanAllEquipment() {
+        buildings.cleanAll({ powerGrid, particles });
+        for (let i = 0; i < robots.length; i++) {
+            robots[i].clean(particles);
+        }
+        syncPowerHud();
+        syncHudMeta();
+    }
+
     function handleAction(action) {
         switch (action) {
             case "play":
@@ -1127,6 +1141,9 @@
             case "skip-phase":
                 powerGrid.skipToNextPhase();
                 syncPowerHud();
+                break;
+            case "clean-all":
+                cleanAllEquipment();
                 break;
             case "cancel-build":
                 setBuildMode(null);
@@ -1201,6 +1218,21 @@
         const hitRobot = findRobotAtWorld(worldPos.x, worldPos.y);
         if (hitRobot) {
             state.selectedRobotId = hitRobot.id;
+            if (hitRobot.dust >= 0.15) {
+                hitRobot.clean(particles);
+            }
+            stopPointerMining();
+            return;
+        }
+
+        // Click a dusty Solar Panel to brush it back to 100% output
+        const clickedTile = camera.screenToTile(sx, sy, terrain);
+        const clickedBuilding = clickedTile
+            ? buildings.getBuildingAt(clickedTile.col, clickedTile.row)
+            : null;
+        if (clickedBuilding && clickedBuilding.type === BUILDING_TYPES.SOLAR_PANEL && clickedBuilding.dust >= 0.08) {
+            buildings.cleanBuilding(clickedBuilding, { powerGrid, particles });
+            syncPowerHud();
             stopPointerMining();
             return;
         }
@@ -1374,6 +1406,9 @@
                 event.preventDefault();
                 powerGrid.skipToNextPhase();
                 syncPowerHud();
+            } else if (key === "k") {
+                event.preventDefault();
+                cleanAllEquipment();
             }
             return;
         }
