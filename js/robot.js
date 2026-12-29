@@ -316,14 +316,6 @@
             this.activeMiningNodeId = null;
             this.path = [];
             this.pathIndex = 0;
-
-            // Mining cycle timer & spark cadence
-            this.miningCycleDuration =
-                Number.isFinite(options.miningCycleDuration) ? options.miningCycleDuration : 0.45;
-            this.miningTimer = 0;
-            this.sparkTimer = 0;
-            this.tripsCompleted = 0;
-            this.totalDeposited = 0;
         }
 
         get roleConfig() {
@@ -350,12 +342,6 @@
             return this.batteryRatio <= this.lowBatteryThreshold;
         }
 
-        get miningProgress() {
-            return this.miningCycleDuration > 0
-                ? Math.min(1, Math.max(0, this.miningTimer / this.miningCycleDuration))
-                : 0;
-        }
-
         canTransition(nextState) {
             if (!Object.prototype.hasOwnProperty.call(ROBOT_TRANSITIONS, nextState)) {
                 return false;
@@ -371,16 +357,11 @@
                 return false;
             }
 
-            // Clean up active mining visual & timers when leaving MINING state
-            if (this.state === ROBOT_STATES.MINING) {
-                this.miningTimer = 0;
-                this.sparkTimer = 0;
-                if (this.activeMiningNodeId !== null) {
-                    if (resources && typeof resources.setMiningActive === "function") {
-                        resources.setMiningActive(this.activeMiningNodeId, false);
-                    }
-                    this.activeMiningNodeId = null;
+            if (this.state === ROBOT_STATES.MINING && this.activeMiningNodeId !== null) {
+                if (resources && typeof resources.setMiningActive === "function") {
+                    resources.setMiningActive(this.activeMiningNodeId, false);
                 }
+                this.activeMiningNodeId = null;
             }
 
             const prev = this.state;
@@ -480,24 +461,13 @@
             return this.setState(ROBOT_STATES.IDLE, "Repaired", resources);
         }
 
-        unloadIntoDepot(depot, inventory, particles = null, resources = null) {
+        unloadIntoDepot(depot, inventory) {
             if (!this.hasCargo || !depot || !inventory) {
                 return 0;
             }
             const amount = this.cargo.amount;
             const type = this.cargo.type;
             if (depot.deposit(type, amount, inventory)) {
-                this.tripsCompleted++;
-                this.totalDeposited += amount;
-                if (particles && typeof particles.spawnUnloadBurst === "function") {
-                    const meta = resources ? resources.getMeta(type) : null;
-                    particles.spawnUnloadBurst(
-                        this.position.x,
-                        this.position.y,
-                        meta ? meta.color : "#facc15",
-                        10
-                    );
-                }
                 this.cargo.amount = 0;
                 this.cargo.type = null;
                 return amount;
@@ -670,7 +640,7 @@
         }
 
         update(dt, context = {}) {
-            const { terrain, resources, depot, inventory, tracks, pathfinder, robots, particles } = context;
+            const { terrain, resources, depot, inventory, tracks, pathfinder, robots } = context;
             this.animTime += dt;
             this.timeInState += dt;
 
@@ -681,7 +651,7 @@
 
                     if (depot && depot.isInUnloadZone(this.position.x, this.position.y)) {
                         if (this.hasCargo) {
-                            this.unloadIntoDepot(depot, inventory, particles, resources);
+                            this.unloadIntoDepot(depot, inventory);
                         }
                         if (this.batteryRatio < 0.99) {
                             this.setState(ROBOT_STATES.CHARGING, "Recharging at depot", resources);
@@ -772,19 +742,18 @@
 
                     if (!node || node.depleted) {
                         if (this.hasCargo && depot) {
-                            this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder);
+                            this.commandReturn(depot, "Deposit depleted", resources, terrain, pathfinder);
                         } else {
-                            this.setState(ROBOT_STATES.IDLE, "Deposit empty", resources);
+                            this.setState(ROBOT_STATES.IDLE, "Deposit depleted", resources);
                         }
                         break;
                     }
 
                     const rect = terrain.tileToWorld(node.col, node.row);
-                    const nodeX = rect.x + rect.size * 0.5;
-                    const nodeY = rect.y + rect.size * 0.5;
-                    this.targetPos = { x: nodeX, y: nodeY };
-
-                    const desiredAngle = Math.atan2(nodeY - this.position.y, nodeX - this.position.x);
+                    const desiredAngle = Math.atan2(
+                        rect.y + rect.size * 0.5 - this.position.y,
+                        rect.x + rect.size * 0.5 - this.position.x
+                    );
                     this.heading = rotateToward(this.heading, desiredAngle, this.turnRate * dt);
 
                     if (this.cargo.type && this.cargo.type !== node.type && this.hasCargo) {
@@ -798,59 +767,24 @@
 
                     const space = Math.max(0, this.cargoCapacity - this.cargo.amount);
                     if (space <= 0.001) {
-                        this.commandReturn(depot, "Cargo full — returning", resources, terrain, pathfinder);
+                        this.commandReturn(depot, "Cargo full", resources, terrain, pathfinder);
                         break;
                     }
 
                     resources.setMiningActive(node.id, true);
                     this.activeMiningNodeId = node.id;
-
-                    // Continuous sizzling drill spark particles at the target deposit
-                    const nodeMeta = resources.getMeta(node.type);
-                    if (particles) {
-                        this.sparkTimer += dt;
-                        if (this.sparkTimer >= 0.09) {
-                            this.sparkTimer %= 0.09;
-                            particles.spawnSparks(nodeX, nodeY, {
-                                count: 2,
-                                color: nodeMeta ? nodeMeta.colorLight : "#fef08a",
-                                accentColor: nodeMeta ? nodeMeta.color : "#f59e0b",
-                                speed: 46,
-                                angle: desiredAngle + Math.PI,
-                                spread: Math.PI * 1.15,
-                            });
-                        }
+                    const result = resources.mineNode(node, Math.min(this.mineRate * dt, space));
+                    if (result.extracted > 0) {
+                        this.cargo.type = result.type;
+                        this.cargo.amount += result.extracted;
                     }
 
-                    // Rhythmic extraction mining timer extracting finite chunks per cycle
-                    this.miningTimer += dt;
-                    if (this.miningTimer >= this.miningCycleDuration) {
-                        const cycles = Math.floor(this.miningTimer / this.miningCycleDuration);
-                        this.miningTimer -= cycles * this.miningCycleDuration;
-
-                        const batchRequest = Math.min(this.mineRate * this.miningCycleDuration * cycles, space);
-                        const result = resources.mineNode(node, batchRequest);
-                        if (result.extracted > 0) {
-                            this.cargo.type = result.type;
-                            this.cargo.amount += result.extracted;
-                            if (particles) {
-                                particles.spawnSparks(nodeX, nodeY, {
-                                    count: 6,
-                                    color: nodeMeta ? nodeMeta.colorLight : "#fef08a",
-                                    accentColor: nodeMeta ? nodeMeta.color : "#f59e0b",
-                                    speed: 68,
-                                    spread: Math.PI * 2,
-                                });
-                            }
-                        }
-
-                        if (this.isCargoFull) {
-                            this.commandReturn(depot, "Cargo full — returning", resources, terrain, pathfinder);
-                        } else if (result.depleted) {
-                            this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder);
-                        } else if (this.isLowBattery) {
-                            this.commandReturn(depot, "Low battery — returning", resources, terrain, pathfinder);
-                        }
+                    if (this.isCargoFull) {
+                        this.commandReturn(depot, "Cargo full", resources, terrain, pathfinder);
+                    } else if (result.depleted) {
+                        this.commandReturn(depot, "Deposit depleted", resources, terrain, pathfinder);
+                    } else if (this.isLowBattery) {
+                        this.commandReturn(depot, "Low battery", resources, terrain, pathfinder);
                     }
                     break;
                 }
@@ -883,7 +817,7 @@
 
                     if (depot.isInUnloadZone(this.position.x, this.position.y) || remainingDist <= depot.unloadRadius * 0.88) {
                         this.clearPath();
-                        this.unloadIntoDepot(depot, inventory, particles, resources);
+                        this.unloadIntoDepot(depot, inventory);
                         if (this.batteryRatio < 0.99) {
                             this.setState(ROBOT_STATES.CHARGING, "Charging at depot", resources);
                         } else {
@@ -967,19 +901,6 @@
                 ctx.beginPath();
                 ctx.moveTo(x, y);
                 ctx.lineTo(this.targetPos.x, this.targetPos.y);
-                ctx.stroke();
-
-                // Crisp circular mining-cycle timer arc around the target deposit
-                ctx.strokeStyle = "rgba(250, 204, 21, 0.85)";
-                ctx.lineWidth = Math.max(1.2, 2 / zoom);
-                ctx.beginPath();
-                ctx.arc(
-                    this.targetPos.x,
-                    this.targetPos.y,
-                    15,
-                    -Math.PI * 0.5,
-                    -Math.PI * 0.5 + Math.PI * 2 * this.miningProgress
-                );
                 ctx.stroke();
             }
 
