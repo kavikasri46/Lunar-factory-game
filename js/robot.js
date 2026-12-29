@@ -938,7 +938,7 @@
                             this.setState(ROBOT_STATES.IDLE, "Output empty", resources);
                         }
                     } else if (job.stage === "TO_DELIVER") {
-                        const accepted = buildings.depositInput(b, this.cargo.amount);
+                        const accepted = buildings.depositInput(b, this.cargo.amount, job.resourceKey);
                         if (accepted > 0) {
                             this.cargo.amount = Math.max(0, this.cargo.amount - accepted);
                             if (this.cargo.amount <= 0.001) {

@@ -682,7 +682,7 @@
             zoom: camera.zoom,
             brownout: powerGrid.isBrownout,
         });
-        buildings.renderGlowLayer(renderCtx, terrain, powerGrid);
+        buildings.renderGlowLayer(renderCtx, terrain, powerGrid, camera.zoom);
         for (let i = 0; i < robots.length; i++) {
             robots[i].renderHeadingGlow(renderCtx, camera.zoom);
         }
@@ -963,7 +963,8 @@
                     : hoveredBuilding.active
                       ? "PROCESSING"
                       : "STANDBY";
-                info = `${status}  IN ${Math.floor(hoveredBuilding.inputBuffer)}/${hoveredBuilding.inputCapacity}  OUT ${Math.floor(hoveredBuilding.outputBuffer)}/${hoveredBuilding.outputCapacity}`;
+                const totalIn = Math.floor(hoveredBuilding.inputBuffer + (hoveredBuilding.altInputBuffer || 0));
+                info = `${status} ${Math.round((hoveredBuilding.cycleProgress || 0) * 100)}%  IN ${totalIn}/${hoveredBuilding.inputCapacity}  OUT ${Math.floor(hoveredBuilding.outputBuffer)}/${hoveredBuilding.outputCapacity}`;
             }
             renderCtx.fillStyle = cfg.color;
             renderCtx.fillText(

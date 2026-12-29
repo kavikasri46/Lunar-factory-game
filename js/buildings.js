@@ -56,10 +56,13 @@
             demand: 10,
             cycleDuration: 2.4,
             inputKey: "ore",
+            altInputKey: "regolith",
             inputAmount: 2,
+            altInputAmount: 4,
             inputCapacity: 20,
             outputKey: "metal",
             outputAmount: 1.5,
+            altOutputAmount: 1.0,
             outputCapacity: 20,
             color: "#fb923c",
             accent: "#fde68a",
@@ -281,11 +284,14 @@
                 x: rect.x + rect.size * 0.5,
                 y: rect.y + rect.size * 0.5,
                 cycleTimer: 0,
+                cycleProgress: 0,
                 active: false,
                 inputBuffer: 0,
+                altInputBuffer: 0,
                 outputBuffer: 0,
                 inputCapacity: cfg.inputCapacity || 0,
                 outputCapacity: cfg.outputCapacity || 0,
+                activeRecipe: cfg.inputKey || null,
                 backlogged: false,
             };
 
@@ -381,14 +387,20 @@
             return null;
         }
 
-        function depositInput(buildingOrId, amount) {
+        function depositInput(buildingOrId, amount, resourceKey = null) {
             const b = typeof buildingOrId === "number" ? getBuildingById(buildingOrId) : buildingOrId;
             if (!b || !b.inputCapacity || amount <= 0) {
                 return 0;
             }
-            const space = Math.max(0, b.inputCapacity - b.inputBuffer);
+            const cfg = BUILDING_CONFIG[b.type];
+            const totalIn = b.inputBuffer + b.altInputBuffer;
+            const space = Math.max(0, b.inputCapacity - totalIn);
             const accepted = Math.min(space, amount);
-            b.inputBuffer += accepted;
+            if (cfg.altInputKey && resourceKey === cfg.altInputKey) {
+                b.altInputBuffer += accepted;
+            } else {
+                b.inputBuffer += accepted;
+            }
             return accepted;
         }
 
@@ -431,10 +443,20 @@
                 }
 
                 // Priority 2: Supply starved factory input buffer from Command Depot inventory
-                const inputSpace = b.inputCapacity - b.inputBuffer;
-                const depotAvailable = inventory ? inventory.get(cfg.inputKey) : 0;
+                // Smelters prefer ore, falling back to bulk regolith when ore is unavailable.
+                const totalInput = b.inputBuffer + b.altInputBuffer;
+                const inputSpace = b.inputCapacity - totalInput;
+                let chosenKey = cfg.inputKey;
+                let depotAvailable = inventory ? inventory.get(cfg.inputKey) : 0;
+                if (depotAvailable < 2 && cfg.altInputKey && inventory) {
+                    const altAvail = inventory.get(cfg.altInputKey);
+                    if (altAvail >= 4) {
+                        chosenKey = cfg.altInputKey;
+                        depotAvailable = altAvail;
+                    }
+                }
                 if (inputSpace >= 4 && depotAvailable >= 2) {
-                    const hunger = 1 - b.inputBuffer / Math.max(1, b.inputCapacity);
+                    const hunger = 1 - totalInput / Math.max(1, b.inputCapacity);
                     supplyJobs.push({
                         kind: "SUPPLY_INPUT",
                         buildingId: b.id,
@@ -442,7 +464,7 @@
                         row: b.row,
                         x: b.x,
                         y: b.y,
-                        resourceKey: cfg.inputKey,
+                        resourceKey: chosenKey,
                         needed: inputSpace,
                         available: depotAvailable,
                         priority: 20 + hunger * 60,
@@ -480,25 +502,41 @@
                     continue;
                 }
 
-                const hasInput = b.inputBuffer >= cfg.inputAmount;
-                const hasOutputRoom = b.outputBuffer + cfg.outputAmount <= b.outputCapacity + 0.001;
+                const canRunPrimary = b.inputBuffer >= cfg.inputAmount;
+                const canRunAlt = Boolean(cfg.altInputKey && b.altInputBuffer >= cfg.altInputAmount);
+                const hasInput = canRunPrimary || canRunAlt;
+                const outYield = canRunPrimary ? cfg.outputAmount : cfg.altOutputAmount || cfg.outputAmount;
+                const hasOutputRoom = b.outputBuffer + outYield <= b.outputCapacity + 0.001;
+
+                b.activeRecipe = canRunPrimary
+                    ? cfg.inputKey
+                    : canRunAlt
+                      ? cfg.altInputKey
+                      : cfg.inputKey;
                 b.backlogged = b.outputBuffer >= b.outputCapacity * 0.75 || (!hasOutputRoom && hasInput);
                 b.active = powered && hasInput && hasOutputRoom;
 
                 if (!b.active) {
+                    b.cycleProgress = cfg.cycleDuration > 0 ? Math.min(1, b.cycleTimer / cfg.cycleDuration) : 0;
                     continue;
                 }
 
                 b.cycleTimer += dt;
                 if (b.cycleTimer >= cfg.cycleDuration) {
                     b.cycleTimer -= cfg.cycleDuration;
-                    b.inputBuffer = Math.max(0, b.inputBuffer - cfg.inputAmount);
-                    b.outputBuffer = Math.min(b.outputCapacity, b.outputBuffer + cfg.outputAmount);
+                    if (canRunPrimary) {
+                        b.inputBuffer = Math.max(0, b.inputBuffer - cfg.inputAmount);
+                        b.outputBuffer = Math.min(b.outputCapacity, b.outputBuffer + cfg.outputAmount);
+                    } else if (canRunAlt) {
+                        b.altInputBuffer = Math.max(0, b.altInputBuffer - cfg.altInputAmount);
+                        b.outputBuffer = Math.min(b.outputCapacity, b.outputBuffer + (cfg.altOutputAmount || cfg.outputAmount));
+                    }
                     b.backlogged = b.outputBuffer >= b.outputCapacity * 0.75;
                     if (particles) {
                         particles.spawnUnloadBurst(b.x, b.y, cfg.color, 5);
                     }
                 }
+                b.cycleProgress = Math.min(1, Math.max(0, b.cycleTimer / cfg.cycleDuration));
             }
         }
 
@@ -836,11 +874,17 @@
             const leftX = b.x - tileSize * 0.44 - barW - 1;
             const rightX = b.x + tileSize * 0.44 + 1;
 
-            // Left bar: raw input buffer (ore / ice)
-            const inRatio = Math.min(1, Math.max(0, b.inputBuffer / b.inputCapacity));
+            // Left bar: raw input buffer (ore/regolith or ice)
+            const totalInput = b.inputBuffer + b.altInputBuffer;
+            const inRatio = Math.min(1, Math.max(0, totalInput / b.inputCapacity));
             ctx.fillStyle = "rgba(4, 8, 18, 0.88)";
             ctx.fillRect(leftX - 1, topY - 1, barW + 2, barH + 2);
-            ctx.fillStyle = cfg.inputKey === "ore" ? "#f59e0b" : "#38bdf8";
+            ctx.fillStyle =
+                cfg.inputKey === "ore"
+                    ? b.inputBuffer >= cfg.inputAmount || b.altInputBuffer === 0
+                        ? "#f59e0b"
+                        : "#e2c799"
+                    : "#38bdf8";
             const inH = barH * inRatio;
             ctx.fillRect(leftX, topY + barH - inH, barW, inH);
 
@@ -896,7 +940,74 @@
             }
         }
 
-        function renderGlowLayer(ctx, terrain, powerGrid) {
+        function drawProductionProgressBar(ctx, b, tileSize, cfg, isBrownout, zoom) {
+            if (!cfg.cycleDuration) {
+                return;
+            }
+            const barW = Math.max(36, tileSize * 0.88);
+            const barH = 6;
+            const x = b.x - barW * 0.5;
+            const y = b.y - tileSize * 0.5 - barH - 6;
+
+            let label = `${Math.round(b.cycleProgress * 100)}%`;
+            let fillColor = cfg.color;
+            let borderColor = `rgba(${cfg.rgb}, 0.85)`;
+            let textColor = "#f1f5f9";
+
+            if (isBrownout) {
+                label = "NO PWR";
+                fillColor = "#ef4444";
+                borderColor = "#f87171";
+                textColor = Math.sin(animTime * 10) > 0 ? "#fca5a5" : "#ef4444";
+            } else if (b.backlogged && b.outputBuffer >= b.outputCapacity - 0.1) {
+                label = "FULL";
+                fillColor = "#facc15";
+                borderColor = "#facc15";
+                textColor = "#fde047";
+            } else if (!b.active) {
+                label = "WAIT";
+                fillColor = "#475569";
+                borderColor = "rgba(148, 163, 184, 0.55)";
+                textColor = "#94a3b8";
+            } else if (b.activeRecipe === "regolith") {
+                fillColor = "#e2c799";
+            }
+
+            ctx.save();
+            // Dark contrast pill backdrop
+            ctx.fillStyle = "rgba(4, 8, 18, 0.92)";
+            ctx.beginPath();
+            ctx.roundRect ? ctx.roundRect(x - 2, y - 2, barW + 4, barH + 4, 3) : ctx.rect(x - 2, y - 2, barW + 4, barH + 4);
+            ctx.fill();
+            ctx.strokeStyle = borderColor;
+            ctx.lineWidth = Math.max(0.9, 1.1 / zoom);
+            ctx.stroke();
+
+            // Track
+            ctx.fillStyle = "rgba(30, 41, 59, 0.9)";
+            ctx.fillRect(x, y, barW, barH);
+
+            // Live fill
+            const fillW = Math.max(0, barW * (isBrownout ? 1 : b.cycleProgress));
+            if (fillW > 0) {
+                ctx.fillStyle = fillColor;
+                ctx.fillRect(x, y, fillW, barH);
+                ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+                ctx.fillRect(x, y, fillW, 2);
+            }
+
+            // Crisp micro-label directly above bar
+            ctx.font = "700 8.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "bottom";
+            ctx.fillStyle = textColor;
+            ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
+            ctx.shadowBlur = 3;
+            ctx.fillText(label, b.x, y - 3);
+            ctx.restore();
+        }
+
+        function renderGlowLayer(ctx, terrain, powerGrid, zoom = 1) {
             if (buildings.length === 0) {
                 return;
             }
@@ -908,6 +1019,7 @@
             ctx.save();
             for (let i = 0; i < buildings.length; i++) {
                 const b = buildings[i];
+                const cfg = BUILDING_CONFIG[b.type];
                 if (b.type === BUILDING_TYPES.BATTERY_BANK) {
                     const color = isBrownout || batteryRatio <= 0.2
                         ? "rgba(239, 68, 68, 0.5)"
@@ -951,6 +1063,11 @@
                     ctx.beginPath();
                     ctx.arc(b.x + tileSize * 0.28, b.y + tileSize * 0.22, 3, 0, Math.PI * 2);
                     ctx.fill();
+                }
+
+                // Live production progress bar rendered ABOVE the night shadow overlay
+                if (cfg.cycleDuration) {
+                    drawProductionProgressBar(ctx, b, tileSize, cfg, isBrownout, zoom);
                 }
             }
             ctx.restore();
