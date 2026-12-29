@@ -24,6 +24,9 @@
         INVENTORY_ORDER,
         createInventory,
         createCommandDepot,
+        createPathfinder,
+        resolveRobotCollisions,
+        createParticleSystem,
         ROBOT_STATES,
         ROBOT_ROLES,
         createTireTrackSystem,
@@ -44,6 +47,12 @@
     }
     if (!INVENTORY_KEYS || typeof createInventory !== "function" || typeof createCommandDepot !== "function") {
         throw new Error("Lunar Factory: commandDepot.js must load before main.js.");
+    }
+    if (typeof createPathfinder !== "function" || typeof resolveRobotCollisions !== "function") {
+        throw new Error("Lunar Factory: pathfinding.js must load before main.js.");
+    }
+    if (typeof createParticleSystem !== "function") {
+        throw new Error("Lunar Factory: particles.js must load before main.js.");
     }
     if (!ROBOT_STATES || !ROBOT_ROLES || typeof Robot !== "function" || typeof createTireTrackSystem !== "function") {
         throw new Error("Lunar Factory: robot.js must load before main.js.");
@@ -107,6 +116,7 @@
         hoveredRobotId: null,
         selectedRobotId: null,
         miningNodeId: null,
+        manualSparkTimer: 0,
     };
 
     const stateManager = createStateManager(GAME_STATES.TITLE);
@@ -125,6 +135,8 @@
 
     const inventory = createInventory(INITIAL_INVENTORY);
     const depot = createCommandDepot(terrain, { unloadRadiusTiles: 3.2 });
+    const pathfinder = createPathfinder();
+    const particles = createParticleSystem({ maxParticles: 420 });
     const tireTracks = createTireTrackSystem({ maxMarks: 1000, fadeDuration: 22 });
 
     /** @type {Array<Robot>} */
@@ -133,6 +145,7 @@
     function spawnStarterRobots() {
         const ts = terrain.worldTileSize;
         tireTracks.clear();
+        particles.clear();
         robots = [
             new Robot({
                 id: 1,
@@ -447,6 +460,7 @@
                 hovered: robot.id === state.hoveredRobotId,
             });
         }
+        particles.render(renderCtx, camera.zoom);
         renderCtx.restore();
     }
 
@@ -492,11 +506,22 @@
                 depot.update(dt);
                 resources.update(dt);
                 tireTracks.update(dt);
+                particles.update(dt);
 
-                const robotContext = { terrain, resources, depot, inventory, tracks: tireTracks };
+                const robotContext = {
+                    terrain,
+                    resources,
+                    depot,
+                    inventory,
+                    tracks: tireTracks,
+                    pathfinder,
+                    robots,
+                    particles,
+                };
                 for (let i = 0; i < robots.length; i++) {
                     robots[i].update(dt, robotContext);
                 }
+                resolveRobotCollisions(robots, terrain, depot);
 
                 if (state.miningNodeId !== null) {
                     const node = resources.getNodeById(state.miningNodeId);
@@ -505,12 +530,29 @@
                         const result = resources.mineNode(node, meta.harvestRate * dt);
                         if (result.extracted > 0) {
                             depot.deposit(result.type, result.extracted, inventory);
+                            state.manualSparkTimer += dt;
+                            if (state.manualSparkTimer >= 0.08) {
+                                state.manualSparkTimer %= 0.08;
+                                const rect = terrain.tileToWorld(node.col, node.row);
+                                particles.spawnSparks(
+                                    rect.x + rect.size * 0.5,
+                                    rect.y + rect.size * 0.5,
+                                    {
+                                        count: 3,
+                                        color: meta.colorLight,
+                                        accentColor: meta.color,
+                                        speed: 56,
+                                    }
+                                );
+                            }
                         }
                         if (result.depleted) {
                             state.miningNodeId = null;
+                            state.manualSparkTimer = 0;
                         }
                     } else {
                         state.miningNodeId = null;
+                        state.manualSparkTimer = 0;
                     }
                 }
 
@@ -1053,6 +1095,8 @@
         resources,
         depot,
         inventory,
+        pathfinder,
+        particles,
         tireTracks,
         get robots() {
             return robots;

@@ -310,10 +310,20 @@
             this.statusReason = "Ready";
             this.onStateChange = typeof options.onStateChange === "function" ? options.onStateChange : null;
 
-            // Task targeting
+            // Task targeting & grid pathfinding
             this.targetNodeId = null;
             this.targetPos = null;
             this.activeMiningNodeId = null;
+            this.path = [];
+            this.pathIndex = 0;
+
+            // Mining cycle timer & spark cadence
+            this.miningCycleDuration =
+                Number.isFinite(options.miningCycleDuration) ? options.miningCycleDuration : 0.45;
+            this.miningTimer = 0;
+            this.sparkTimer = 0;
+            this.tripsCompleted = 0;
+            this.totalDeposited = 0;
         }
 
         get roleConfig() {
@@ -340,6 +350,12 @@
             return this.batteryRatio <= this.lowBatteryThreshold;
         }
 
+        get miningProgress() {
+            return this.miningCycleDuration > 0
+                ? Math.min(1, Math.max(0, this.miningTimer / this.miningCycleDuration))
+                : 0;
+        }
+
         canTransition(nextState) {
             if (!Object.prototype.hasOwnProperty.call(ROBOT_TRANSITIONS, nextState)) {
                 return false;
@@ -355,11 +371,16 @@
                 return false;
             }
 
-            if (this.state === ROBOT_STATES.MINING && this.activeMiningNodeId !== null) {
-                if (resources && typeof resources.setMiningActive === "function") {
-                    resources.setMiningActive(this.activeMiningNodeId, false);
+            // Clean up active mining visual & timers when leaving MINING state
+            if (this.state === ROBOT_STATES.MINING) {
+                this.miningTimer = 0;
+                this.sparkTimer = 0;
+                if (this.activeMiningNodeId !== null) {
+                    if (resources && typeof resources.setMiningActive === "function") {
+                        resources.setMiningActive(this.activeMiningNodeId, false);
+                    }
+                    this.activeMiningNodeId = null;
                 }
-                this.activeMiningNodeId = null;
             }
 
             const prev = this.state;
@@ -385,7 +406,17 @@
             return true;
         }
 
-        assignNode(node, terrain, resources = null) {
+        setPath(waypoints) {
+            this.path = Array.isArray(waypoints) ? waypoints : [];
+            this.pathIndex = 0;
+        }
+
+        clearPath() {
+            this.path = [];
+            this.pathIndex = 0;
+        }
+
+        assignNode(node, terrain, resources = null, pathfinder = null, depot = null) {
             if (!node || node.depleted || this.state === ROBOT_STATES.BROKEN) {
                 return false;
             }
@@ -395,15 +426,43 @@
                 x: rect.x + rect.size * 0.5,
                 y: rect.y + rect.size * 0.5,
             };
+            if (pathfinder) {
+                const waypoints = pathfinder.findWorldPath(
+                    this.position.x,
+                    this.position.y,
+                    node.col,
+                    node.row,
+                    terrain,
+                    depot
+                );
+                this.setPath(waypoints);
+            } else {
+                this.clearPath();
+            }
             return this.setState(ROBOT_STATES.MOVING_TO_MINE, `En route to ${node.type}`, resources);
         }
 
-        commandReturn(depot, reason = "Returning to depot", resources = null) {
+        commandReturn(depot, reason = "Returning to depot", resources = null, terrain = null, pathfinder = null) {
             if (this.state === ROBOT_STATES.BROKEN) {
                 return false;
             }
             this.targetNodeId = null;
             this.targetPos = depot ? { x: depot.x, y: depot.y } : null;
+            if (depot && terrain && pathfinder) {
+                const goalCol = Math.floor(depot.x / terrain.worldTileSize);
+                const goalRow = Math.floor(depot.y / terrain.worldTileSize);
+                const waypoints = pathfinder.findWorldPath(
+                    this.position.x,
+                    this.position.y,
+                    goalCol,
+                    goalRow,
+                    terrain,
+                    depot
+                );
+                this.setPath(waypoints);
+            } else {
+                this.clearPath();
+            }
             return this.setState(ROBOT_STATES.RETURNING, reason, resources);
         }
 
@@ -421,13 +480,24 @@
             return this.setState(ROBOT_STATES.IDLE, "Repaired", resources);
         }
 
-        unloadIntoDepot(depot, inventory) {
+        unloadIntoDepot(depot, inventory, particles = null, resources = null) {
             if (!this.hasCargo || !depot || !inventory) {
                 return 0;
             }
             const amount = this.cargo.amount;
             const type = this.cargo.type;
             if (depot.deposit(type, amount, inventory)) {
+                this.tripsCompleted++;
+                this.totalDeposited += amount;
+                if (particles && typeof particles.spawnUnloadBurst === "function") {
+                    const meta = resources ? resources.getMeta(type) : null;
+                    particles.spawnUnloadBurst(
+                        this.position.x,
+                        this.position.y,
+                        meta ? meta.color : "#facc15",
+                        10
+                    );
+                }
                 this.cargo.amount = 0;
                 this.cargo.type = null;
                 return amount;
@@ -445,7 +515,60 @@
             return false;
         }
 
-        steerToward(targetX, targetY, dt, terrain, trackSystem = null, depot = null) {
+        computeSeparationForce(robots) {
+            if (!robots || robots.length <= 1) {
+                return { x: 0, y: 0 };
+            }
+            const desiredSpace = this.radius * 3.3;
+            let forceX = 0;
+            let forceY = 0;
+
+            for (let i = 0; i < robots.length; i++) {
+                const other = robots[i];
+                if (other === this || other.id === this.id) {
+                    continue;
+                }
+                const dx = this.position.x - other.position.x;
+                const dy = this.position.y - other.position.y;
+                const dist = Math.hypot(dx, dy);
+                if (dist > 0.001 && dist < desiredSpace) {
+                    const strength = (desiredSpace - dist) / desiredSpace;
+                    forceX += (dx / dist) * strength;
+                    forceY += (dy / dist) * strength;
+                }
+            }
+
+            const mag = Math.hypot(forceX, forceY);
+            if (mag > 1) {
+                forceX /= mag;
+                forceY /= mag;
+            }
+            return { x: forceX, y: forceY };
+        }
+
+        followPath(finalTargetX, finalTargetY, dt, terrain, trackSystem = null, depot = null, robots = null) {
+            let waypointX = finalTargetX;
+            let waypointY = finalTargetY;
+
+            // Advance along grid A* waypoints as rover approaches each node
+            while (this.pathIndex < this.path.length) {
+                const wp = this.path[this.pathIndex];
+                const d = Math.hypot(wp.x - this.position.x, wp.y - this.position.y);
+                const reach = this.pathIndex === this.path.length - 1 ? 10 : terrain.worldTileSize * 0.4;
+                if (d <= reach) {
+                    this.pathIndex++;
+                } else {
+                    waypointX = wp.x;
+                    waypointY = wp.y;
+                    break;
+                }
+            }
+
+            this.steerToward(waypointX, waypointY, dt, terrain, trackSystem, depot, robots);
+            return Math.hypot(finalTargetX - this.position.x, finalTargetY - this.position.y);
+        }
+
+        steerToward(targetX, targetY, dt, terrain, trackSystem = null, depot = null, robots = null) {
             const dx = targetX - this.position.x;
             const dy = targetY - this.position.y;
             const dist = Math.hypot(dx, dy);
@@ -456,24 +579,38 @@
                 return 0;
             }
 
-            // Smooth directional rotation toward target angle
-            const desiredAngle = Math.atan2(dy, dx);
+            let dirX = dx / dist;
+            let dirY = dy / dist;
+
+            // Blend separation steering so rovers smoothly divert around each other
+            if (robots && robots.length > 1) {
+                const sep = this.computeSeparationForce(robots);
+                const sepWeight = 1.25;
+                dirX += sep.x * sepWeight;
+                dirY += sep.y * sepWeight;
+                const dLen = Math.hypot(dirX, dirY);
+                if (dLen > 1e-3) {
+                    dirX /= dLen;
+                    dirY /= dLen;
+                }
+            }
+
+            // Smooth directional rotation toward blended steering vector
+            const desiredAngle = Math.atan2(dirY, dirX);
             this.heading = rotateToward(this.heading, desiredAngle, this.turnRate * dt);
-            const alignment = Math.max(0.25, Math.cos(normalizeAngle(desiredAngle - this.heading)));
+            const alignment = Math.max(0.28, Math.cos(normalizeAngle(desiredAngle - this.heading)));
 
             const stepSpeed = this.speed * alignment;
             const moveDist = Math.min(dist, stepSpeed * dt);
-            const nx = dx / dist;
-            const ny = dy / dist;
 
             const prevX = this.position.x;
             const prevY = this.position.y;
 
-            this.velocity.x = nx * stepSpeed;
-            this.velocity.y = ny * stepSpeed;
+            this.velocity.x = dirX * stepSpeed;
+            this.velocity.y = dirY * stepSpeed;
 
-            this.position.x += nx * moveDist;
-            this.position.y += ny * moveDist;
+            this.position.x += dirX * moveDist;
+            this.position.y += dirY * moveDist;
 
             if (terrain) {
                 const pad = this.radius + 2;
@@ -498,7 +635,7 @@
                 }
             }
 
-            return dist - actualStep;
+            return Math.hypot(targetX - this.position.x, targetY - this.position.y);
         }
 
         pickNearestNode(resources, terrain) {
@@ -533,7 +670,7 @@
         }
 
         update(dt, context = {}) {
-            const { terrain, resources, depot, inventory, tracks } = context;
+            const { terrain, resources, depot, inventory, tracks, pathfinder, robots, particles } = context;
             this.animTime += dt;
             this.timeInState += dt;
 
@@ -544,7 +681,7 @@
 
                     if (depot && depot.isInUnloadZone(this.position.x, this.position.y)) {
                         if (this.hasCargo) {
-                            this.unloadIntoDepot(depot, inventory);
+                            this.unloadIntoDepot(depot, inventory, particles, resources);
                         }
                         if (this.batteryRatio < 0.99) {
                             this.setState(ROBOT_STATES.CHARGING, "Recharging at depot", resources);
@@ -553,19 +690,19 @@
                     }
 
                     if (this.hasCargo && depot) {
-                        this.commandReturn(depot, "Delivering cargo", resources);
+                        this.commandReturn(depot, "Delivering cargo", resources, terrain, pathfinder);
                         break;
                     }
 
                     if (this.isLowBattery && depot) {
-                        this.commandReturn(depot, "Low battery", resources);
+                        this.commandReturn(depot, "Low battery", resources, terrain, pathfinder);
                         break;
                     }
 
                     if (this.autoDispatch && !this.isCargoFull && resources && terrain) {
                         const target = this.pickNearestNode(resources, terrain);
                         if (target) {
-                            this.assignNode(target, terrain, resources);
+                            this.assignNode(target, terrain, resources, pathfinder, depot);
                         }
                     }
                     break;
@@ -578,17 +715,18 @@
 
                     if (!node || node.depleted) {
                         if (this.hasCargo && depot) {
-                            this.commandReturn(depot, "Deposit depleted", resources);
+                            this.commandReturn(depot, "Deposit depleted", resources, terrain, pathfinder);
                         } else {
                             this.targetNodeId = null;
                             this.targetPos = null;
+                            this.clearPath();
                             this.setState(ROBOT_STATES.IDLE, "Deposit depleted", resources);
                         }
                         break;
                     }
 
                     if (this.isLowBattery && depot) {
-                        this.commandReturn(depot, "Low battery", resources);
+                        this.commandReturn(depot, "Low battery", resources, terrain, pathfinder);
                         break;
                     }
 
@@ -597,12 +735,26 @@
                     const ty = rect.y + rect.size * 0.5;
                     this.targetPos = { x: tx, y: ty };
 
-                    const remainingDist = this.steerToward(tx, ty, dt, terrain, tracks, depot);
+                    if (pathfinder && this.path.length === 0) {
+                        this.setPath(
+                            pathfinder.findWorldPath(
+                                this.position.x,
+                                this.position.y,
+                                node.col,
+                                node.row,
+                                terrain,
+                                depot
+                            )
+                        );
+                    }
+
+                    const remainingDist = this.followPath(tx, ty, dt, terrain, tracks, depot, robots);
                     if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                         break;
                     }
 
-                    if (remainingDist <= terrain.worldTileSize * 0.42) {
+                    if (remainingDist <= terrain.worldTileSize * 0.62) {
+                        this.clearPath();
                         this.activeMiningNodeId = node.id;
                         resources.setMiningActive(node.id, true);
                         this.setState(ROBOT_STATES.MINING, `Extracting ${node.type}`, resources);
@@ -620,22 +772,23 @@
 
                     if (!node || node.depleted) {
                         if (this.hasCargo && depot) {
-                            this.commandReturn(depot, "Deposit depleted", resources);
+                            this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder);
                         } else {
-                            this.setState(ROBOT_STATES.IDLE, "Deposit depleted", resources);
+                            this.setState(ROBOT_STATES.IDLE, "Deposit empty", resources);
                         }
                         break;
                     }
 
                     const rect = terrain.tileToWorld(node.col, node.row);
-                    const desiredAngle = Math.atan2(
-                        rect.y + rect.size * 0.5 - this.position.y,
-                        rect.x + rect.size * 0.5 - this.position.x
-                    );
+                    const nodeX = rect.x + rect.size * 0.5;
+                    const nodeY = rect.y + rect.size * 0.5;
+                    this.targetPos = { x: nodeX, y: nodeY };
+
+                    const desiredAngle = Math.atan2(nodeY - this.position.y, nodeX - this.position.x);
                     this.heading = rotateToward(this.heading, desiredAngle, this.turnRate * dt);
 
                     if (this.cargo.type && this.cargo.type !== node.type && this.hasCargo) {
-                        this.commandReturn(depot, "Switching cargo type", resources);
+                        this.commandReturn(depot, "Switching cargo type", resources, terrain, pathfinder);
                         break;
                     }
 
@@ -645,24 +798,59 @@
 
                     const space = Math.max(0, this.cargoCapacity - this.cargo.amount);
                     if (space <= 0.001) {
-                        this.commandReturn(depot, "Cargo full", resources);
+                        this.commandReturn(depot, "Cargo full — returning", resources, terrain, pathfinder);
                         break;
                     }
 
                     resources.setMiningActive(node.id, true);
                     this.activeMiningNodeId = node.id;
-                    const result = resources.mineNode(node, Math.min(this.mineRate * dt, space));
-                    if (result.extracted > 0) {
-                        this.cargo.type = result.type;
-                        this.cargo.amount += result.extracted;
+
+                    // Continuous sizzling drill spark particles at the target deposit
+                    const nodeMeta = resources.getMeta(node.type);
+                    if (particles) {
+                        this.sparkTimer += dt;
+                        if (this.sparkTimer >= 0.09) {
+                            this.sparkTimer %= 0.09;
+                            particles.spawnSparks(nodeX, nodeY, {
+                                count: 2,
+                                color: nodeMeta ? nodeMeta.colorLight : "#fef08a",
+                                accentColor: nodeMeta ? nodeMeta.color : "#f59e0b",
+                                speed: 46,
+                                angle: desiredAngle + Math.PI,
+                                spread: Math.PI * 1.15,
+                            });
+                        }
                     }
 
-                    if (this.isCargoFull) {
-                        this.commandReturn(depot, "Cargo full", resources);
-                    } else if (result.depleted) {
-                        this.commandReturn(depot, "Deposit depleted", resources);
-                    } else if (this.isLowBattery) {
-                        this.commandReturn(depot, "Low battery", resources);
+                    // Rhythmic extraction mining timer extracting finite chunks per cycle
+                    this.miningTimer += dt;
+                    if (this.miningTimer >= this.miningCycleDuration) {
+                        const cycles = Math.floor(this.miningTimer / this.miningCycleDuration);
+                        this.miningTimer -= cycles * this.miningCycleDuration;
+
+                        const batchRequest = Math.min(this.mineRate * this.miningCycleDuration * cycles, space);
+                        const result = resources.mineNode(node, batchRequest);
+                        if (result.extracted > 0) {
+                            this.cargo.type = result.type;
+                            this.cargo.amount += result.extracted;
+                            if (particles) {
+                                particles.spawnSparks(nodeX, nodeY, {
+                                    count: 6,
+                                    color: nodeMeta ? nodeMeta.colorLight : "#fef08a",
+                                    accentColor: nodeMeta ? nodeMeta.color : "#f59e0b",
+                                    speed: 68,
+                                    spread: Math.PI * 2,
+                                });
+                            }
+                        }
+
+                        if (this.isCargoFull) {
+                            this.commandReturn(depot, "Cargo full — returning", resources, terrain, pathfinder);
+                        } else if (result.depleted) {
+                            this.commandReturn(depot, "Deposit empty — returning", resources, terrain, pathfinder);
+                        } else if (this.isLowBattery) {
+                            this.commandReturn(depot, "Low battery — returning", resources, terrain, pathfinder);
+                        }
                     }
                     break;
                 }
@@ -673,13 +861,29 @@
                         break;
                     }
 
-                    const remainingDist = this.steerToward(depot.x, depot.y, dt, terrain, tracks, depot);
+                    if (pathfinder && this.path.length === 0) {
+                        const goalCol = Math.floor(depot.x / terrain.worldTileSize);
+                        const goalRow = Math.floor(depot.y / terrain.worldTileSize);
+                        this.setPath(
+                            pathfinder.findWorldPath(
+                                this.position.x,
+                                this.position.y,
+                                goalCol,
+                                goalRow,
+                                terrain,
+                                depot
+                            )
+                        );
+                    }
+
+                    const remainingDist = this.followPath(depot.x, depot.y, dt, terrain, tracks, depot, robots);
                     if (this.drainBattery(this.moveDrainRate * dt, resources)) {
                         break;
                     }
 
                     if (depot.isInUnloadZone(this.position.x, this.position.y) || remainingDist <= depot.unloadRadius * 0.88) {
-                        this.unloadIntoDepot(depot, inventory);
+                        this.clearPath();
+                        this.unloadIntoDepot(depot, inventory, particles, resources);
                         if (this.batteryRatio < 0.99) {
                             this.setState(ROBOT_STATES.CHARGING, "Charging at depot", resources);
                         } else {
@@ -726,6 +930,28 @@
 
             ctx.save();
 
+            // Show planned A* path subtly when selected
+            if (selected && this.path && this.pathIndex < this.path.length) {
+                ctx.save();
+                ctx.strokeStyle = "rgba(250, 204, 21, 0.45)";
+                ctx.lineWidth = Math.max(1.2, 1.8 / zoom);
+                ctx.setLineDash([5, 5]);
+                ctx.beginPath();
+                ctx.moveTo(x, y);
+                for (let i = this.pathIndex; i < this.path.length; i++) {
+                    ctx.lineTo(this.path[i].x, this.path[i].y);
+                }
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.fillStyle = "rgba(254, 240, 138, 0.75)";
+                for (let i = this.pathIndex; i < this.path.length; i++) {
+                    ctx.beginPath();
+                    ctx.arc(this.path[i].x, this.path[i].y, 2.5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+            }
+
             // Active mining beam linking harvester scoop to deposit
             if (this.state === ROBOT_STATES.MINING && this.targetPos) {
                 const flicker = 0.65 + 0.35 * Math.sin(this.animTime * 28);
@@ -741,6 +967,19 @@
                 ctx.beginPath();
                 ctx.moveTo(x, y);
                 ctx.lineTo(this.targetPos.x, this.targetPos.y);
+                ctx.stroke();
+
+                // Crisp circular mining-cycle timer arc around the target deposit
+                ctx.strokeStyle = "rgba(250, 204, 21, 0.85)";
+                ctx.lineWidth = Math.max(1.2, 2 / zoom);
+                ctx.beginPath();
+                ctx.arc(
+                    this.targetPos.x,
+                    this.targetPos.y,
+                    15,
+                    -Math.PI * 0.5,
+                    -Math.PI * 0.5 + Math.PI * 2 * this.miningProgress
+                );
                 ctx.stroke();
             }
 
