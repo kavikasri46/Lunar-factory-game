@@ -15,6 +15,7 @@
         MINER: "MINER",
         SCOUT: "SCOUT",
         HAULER: "HAULER",
+        MAINTENANCE: "MAINTENANCE",
     });
 
     const ROBOT_ROLE_CONFIG = Object.freeze({
@@ -77,6 +78,21 @@
             moveDrainRate: 2.4,
             mineDrainRate: 2.2,
             chargeRate: 28,
+        }),
+        [ROBOT_ROLES.MAINTENANCE]: Object.freeze({
+            label: "Maintenance",
+            color: "#2dd4bf",
+            colorMid: "#14b8a6",
+            colorDark: "#0f766e",
+            rgb: "45, 212, 191",
+            speed: 112,
+            turnRate: 7.4,
+            maxBattery: 110,
+            cargoCapacity: 0,
+            mineRate: 0,
+            moveDrainRate: 1.8,
+            mineDrainRate: 1.5,
+            chargeRate: 34,
         }),
     });
 
@@ -270,9 +286,13 @@
             this.turnRate = Number.isFinite(options.turnRate) ? options.turnRate : roleDefaults.turnRate;
             this.radius = options.radius || 11.5;
 
-            // Tire track spacing accumulator & lunar dust accumulation
+            // Tire track spacing accumulator, health & lunar dust accumulation
             this.trackDistanceAccum = 0;
             this.trackSpacing = Number.isFinite(options.trackSpacing) ? options.trackSpacing : 6.2;
+            this.maxHealth = Number.isFinite(options.maxHealth) ? options.maxHealth : 100;
+            this.health = Number.isFinite(options.health)
+                ? Math.min(this.maxHealth, Math.max(0, options.health))
+                : this.maxHealth;
             this.dust = Number.isFinite(options.dust) ? Math.min(1, Math.max(0, options.dust)) : 0;
 
             // Power / battery
@@ -318,6 +338,12 @@
             this.chargeTarget = null;
             this.activeChargeSource = null;
             this.haulJob = null; // { kind: "PICKUP_OUTPUT"|"SUPPLY_INPUT", buildingId, resourceKey, x, y, col, row }
+            this.serviceTarget = null; // { kind: "ROBOT"|"BUILDING", id, mode: "REPAIR"|"CLEAN", x, y, col, row }
+            this.serviceTimer = 0;
+            this.serviceDuration = 1.4;
+            this.serviceSparkTimer = 0;
+            this.repairedCount = 0;
+            this.cleanedCount = 0;
             this.path = [];
             this.pathIndex = 0;
 
@@ -358,8 +384,24 @@
             return 1 - this.dust * 0.42; // down to 58% movement speed when heavily dusty
         }
 
+        get healthRatio() {
+            return this.maxHealth > 0 ? Math.max(0, Math.min(1, this.health / this.maxHealth)) : 0;
+        }
+
         get effectiveSpeed() {
             return this.speed * this.dustSpeedFactor;
+        }
+
+        damage(amount, reason = "Hull damaged", resources = null) {
+            if (!Number.isFinite(amount) || amount <= 0) {
+                return false;
+            }
+            this.health = Math.max(0, this.health - amount);
+            if (this.health <= 0 && this.state !== ROBOT_STATES.BROKEN) {
+                this.breakDown(reason, resources);
+                return true;
+            }
+            return false;
         }
 
         clean(particles = null) {
@@ -425,6 +467,8 @@
             }
             if (nextState === ROBOT_STATES.IDLE || nextState === ROBOT_STATES.BROKEN) {
                 this.haulJob = null;
+                this.serviceTarget = null;
+                this.serviceTimer = 0;
             }
 
             if (
@@ -586,12 +630,14 @@
         }
 
         breakDown(reason = "Mechanical fault", resources = null) {
+            this.health = Math.min(this.health, 20);
             return this.setState(ROBOT_STATES.BROKEN, reason, resources);
         }
 
         repair(batteryRestoreRatio = 0.35, resources = null) {
+            this.health = this.maxHealth;
             if (this.state !== ROBOT_STATES.BROKEN) {
-                return false;
+                return true;
             }
             if (batteryRestoreRatio > 0) {
                 this.battery = Math.max(this.battery, this.maxBattery * Math.min(1, batteryRestoreRatio));
@@ -988,6 +1034,247 @@
             return false;
         }
 
+        pickMaintenanceTarget(robots, buildings, terrain) {
+            let best = null;
+            let bestScore = -Infinity;
+
+            // Priority 1: Broken or damaged rovers
+            if (Array.isArray(robots)) {
+                for (let i = 0; i < robots.length; i++) {
+                    const other = robots[i];
+                    if (other === this || other.id === this.id) {
+                        continue;
+                    }
+                    const needsRepair = other.state === ROBOT_STATES.BROKEN || other.healthRatio < 0.85;
+                    const needsClean = other.dust >= 0.35 && other.state !== ROBOT_STATES.BROKEN;
+                    if (!needsRepair && !needsClean) {
+                        continue;
+                    }
+                    const dist = Math.hypot(other.position.x - this.position.x, other.position.y - this.position.y);
+                    const score = needsRepair
+                        ? 220 + (other.state === ROBOT_STATES.BROKEN ? 120 : 40) - dist * 0.08
+                        : 70 + other.dust * 50 - dist * 0.06;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = {
+                            kind: "ROBOT",
+                            id: other.id,
+                            mode: needsRepair ? "REPAIR" : "CLEAN",
+                            x: other.position.x,
+                            y: other.position.y,
+                            col: Math.floor(other.position.x / terrain.worldTileSize),
+                            row: Math.floor(other.position.y / terrain.worldTileSize),
+                        };
+                    }
+                }
+            }
+
+            // Priority 2: Dusty exposed solar panels
+            if (buildings && Array.isArray(buildings.list)) {
+                for (let i = 0; i < buildings.list.length; i++) {
+                    const b = buildings.list[i];
+                    if (b.type !== "SOLAR_PANEL" || (b.dust || 0) < 0.22) {
+                        continue;
+                    }
+                    const dist = Math.hypot(b.x - this.position.x, b.y - this.position.y);
+                    const score = 100 + b.dust * 90 - dist * 0.06;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = {
+                            kind: "BUILDING",
+                            id: b.id,
+                            mode: "CLEAN",
+                            x: b.x,
+                            y: b.y,
+                            col: b.col,
+                            row: b.row,
+                        };
+                    }
+                }
+            }
+
+            return best;
+        }
+
+        updateMaintenance(dt, context) {
+            const { terrain, resources, depot, tracks, pathfinder, robots, particles, powerGrid, buildings } = context;
+
+            if (this.state === ROBOT_STATES.BROKEN || this.state === ROBOT_STATES.CHARGING) {
+                return false;
+            }
+
+            if (this.state === ROBOT_STATES.IDLE) {
+                this.velocity.x = 0;
+                this.velocity.y = 0;
+
+                if (this.isLowBattery && (depot || buildings)) {
+                    this.commandCharge(depot, buildings, terrain, resources, pathfinder, "Low battery");
+                    return true;
+                }
+
+                if (depot && depot.isInUnloadZone(this.position.x, this.position.y) && this.batteryRatio < 0.99) {
+                    this.setState(ROBOT_STATES.CHARGING, "Recharging at depot", resources);
+                    return true;
+                }
+
+                const target = this.pickMaintenanceTarget(robots, buildings, terrain);
+                if (target) {
+                    this.serviceTarget = target;
+                    this.serviceTimer = 0;
+                    this.targetPos = { x: target.x, y: target.y };
+                    this.setState(
+                        ROBOT_STATES.MOVING_TO_MINE,
+                        target.mode === "REPAIR" ? "Dispatched to repair" : "Dispatched to clean",
+                        resources
+                    );
+                    if (pathfinder && terrain) {
+                        const blockFn = this.getBuildingBlockFn(buildings);
+                        const pfOpts = blockFn ? { isBuildingBlocked: blockFn } : {};
+                        this.setPath(
+                            pathfinder.findWorldPath(
+                                this.position.x,
+                                this.position.y,
+                                target.col,
+                                target.row,
+                                terrain,
+                                depot,
+                                pfOpts
+                            )
+                        );
+                    }
+                }
+                return true;
+            }
+
+            if (this.state === ROBOT_STATES.MOVING_TO_MINE && this.serviceTarget) {
+                const t = this.serviceTarget;
+                const liveTarget =
+                    t.kind === "ROBOT"
+                        ? robots && robots.find((r) => r.id === t.id)
+                        : buildings && buildings.getBuildingById(t.id);
+
+                if (!liveTarget) {
+                    this.serviceTarget = null;
+                    this.setState(ROBOT_STATES.IDLE, "Target gone", resources);
+                    return true;
+                }
+
+                const tx = t.kind === "ROBOT" ? liveTarget.position.x : liveTarget.x;
+                const ty = t.kind === "ROBOT" ? liveTarget.position.y : liveTarget.y;
+                t.x = tx;
+                t.y = ty;
+                this.targetPos = { x: tx, y: ty };
+
+                if (this.isLowBattery && (depot || buildings)) {
+                    this.serviceTarget = null;
+                    this.commandCharge(depot, buildings, terrain, resources, pathfinder, "Low battery");
+                    return true;
+                }
+
+                const remainingDist = this.followPath(tx, ty, dt, terrain, tracks, depot, robots);
+                if (this.drainBattery(this.moveDrainRate * dt, resources)) {
+                    return true;
+                }
+
+                if (remainingDist <= terrain.worldTileSize * 1.15) {
+                    this.clearPath();
+                    this.serviceTimer = 0;
+                    this.serviceSparkTimer = 0;
+                    this.setState(
+                        ROBOT_STATES.MINING,
+                        t.mode === "REPAIR" ? "Welding & repairing" : "Cleaning dust",
+                        resources
+                    );
+                }
+                return true;
+            }
+
+            if (this.state === ROBOT_STATES.MINING && this.serviceTarget) {
+                this.velocity.x = 0;
+                this.velocity.y = 0;
+
+                const t = this.serviceTarget;
+                const liveTarget =
+                    t.kind === "ROBOT"
+                        ? robots && robots.find((r) => r.id === t.id)
+                        : buildings && buildings.getBuildingById(t.id);
+
+                if (!liveTarget) {
+                    this.serviceTarget = null;
+                    this.setState(ROBOT_STATES.IDLE, "Target gone", resources);
+                    return true;
+                }
+
+                const tx = t.kind === "ROBOT" ? liveTarget.position.x : liveTarget.x;
+                const ty = t.kind === "ROBOT" ? liveTarget.position.y : liveTarget.y;
+                t.x = tx;
+                t.y = ty;
+                this.targetPos = { x: tx, y: ty };
+                this.heading = rotateToward(
+                    this.heading,
+                    Math.atan2(ty - this.position.y, tx - this.position.x),
+                    this.turnRate * dt
+                );
+
+                if (this.drainBattery(this.mineDrainRate * dt, resources)) {
+                    return true;
+                }
+
+                // Visual welding sparks (repair) or dust-cleaning air bursts (clean)
+                if (particles) {
+                    this.serviceSparkTimer += dt;
+                    if (this.serviceSparkTimer >= 0.08) {
+                        this.serviceSparkTimer %= 0.08;
+                        if (t.mode === "REPAIR") {
+                            particles.spawnSparks(tx, ty, {
+                                count: 4,
+                                color: "#bae6fd",
+                                accentColor: "#38bdf8",
+                                speed: 70,
+                            });
+                        } else {
+                            particles.spawnSparks(tx, ty, {
+                                count: 3,
+                                color: "#f1f5f9",
+                                accentColor: "#94a3b8",
+                                speed: 46,
+                            });
+                        }
+                    }
+                }
+
+                this.serviceTimer += dt;
+                if (this.serviceTimer >= this.serviceDuration) {
+                    if (t.kind === "ROBOT") {
+                        liveTarget.repair(0.55, resources);
+                        liveTarget.clean(particles);
+                        if (t.mode === "REPAIR") {
+                            this.repairedCount++;
+                        } else {
+                            this.cleanedCount++;
+                        }
+                    } else if (buildings) {
+                        buildings.cleanBuilding(liveTarget, { powerGrid, particles });
+                        this.cleanedCount++;
+                    }
+                    if (particles) {
+                        particles.spawnUnloadBurst(
+                            tx,
+                            ty,
+                            t.mode === "REPAIR" ? "#2dd4bf" : "#bae6fd",
+                            10
+                        );
+                    }
+                    this.serviceTarget = null;
+                    this.serviceTimer = 0;
+                    this.setState(ROBOT_STATES.IDLE, "Service complete", resources);
+                }
+                return true;
+            }
+
+            return false;
+        }
+
         update(dt, context = {}) {
             const { terrain, resources, depot, inventory, tracks, pathfinder, robots, particles, powerGrid, buildings } = context;
             this.animTime += dt;
@@ -999,10 +1286,17 @@
                 this.state === ROBOT_STATES.RETURNING
             ) {
                 this.dust = Math.min(1, this.dust + dt * 0.014);
-            } else if (this.state === ROBOT_STATES.MINING) {
+            } else if (this.state === ROBOT_STATES.MINING && this.role !== ROBOT_ROLES.MAINTENANCE) {
                 this.dust = Math.min(1, this.dust + dt * 0.022);
             } else if (this.state === ROBOT_STATES.CHARGING && this.dust > 0) {
                 this.dust = Math.max(0, this.dust - dt * 0.14);
+            }
+
+            // Dedicated maintenance AI for MAINTENANCE archetype
+            if (this.role === ROBOT_ROLES.MAINTENANCE) {
+                if (this.updateMaintenance(dt, context)) {
+                    return;
+                }
             }
 
             // Dedicated logistics AI for HAULER archetype
@@ -1551,6 +1845,26 @@
                 this.state === ROBOT_STATES.MOVING_TO_MINE ||
                 this.state === ROBOT_STATES.RETURNING;
 
+            // Welding / cleaning arc beam when a Maintenance bot is servicing a target
+            if (this.role === ROBOT_ROLES.MAINTENANCE && this.state === ROBOT_STATES.MINING && this.serviceTarget) {
+                const isRepair = this.serviceTarget.mode === "REPAIR";
+                const flicker = 0.6 + 0.4 * Math.sin(this.animTime * 34);
+                ctx.save();
+                ctx.strokeStyle = isRepair
+                    ? `rgba(56, 189, 248, ${(0.5 * flicker).toFixed(3)})`
+                    : `rgba(226, 232, 240, ${(0.42 * flicker).toFixed(3)})`;
+                ctx.lineWidth = Math.max(3, 5.5 / zoom);
+                ctx.beginPath();
+                ctx.moveTo(x, y);
+                ctx.lineTo(this.serviceTarget.x, this.serviceTarget.y);
+                ctx.stroke();
+
+                ctx.strokeStyle = isRepair ? "#e0f2fe" : "#f8fafc";
+                ctx.lineWidth = Math.max(1.2, 1.8 / zoom);
+                ctx.stroke();
+                ctx.restore();
+            }
+
             // Crackling GREEN wireless energy arc from Charging Pad / Depot when CHARGING
             if (this.state === ROBOT_STATES.CHARGING && this.activeChargeSource) {
                 const sx = this.activeChargeSource.x;
@@ -1682,8 +1996,13 @@
                 battery: this.battery,
                 maxBattery: this.maxBattery,
                 batteryRatio: this.batteryRatio,
+                health: this.health,
+                maxHealth: this.maxHealth,
+                healthRatio: this.healthRatio,
                 dust: this.dust,
                 effectiveSpeed: this.effectiveSpeed,
+                repairedCount: this.repairedCount,
+                cleanedCount: this.cleanedCount,
                 cargo: { ...this.cargo },
                 cargoCapacity: this.cargoCapacity,
                 targetNodeId: this.targetNodeId,

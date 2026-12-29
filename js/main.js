@@ -209,9 +209,42 @@
                 heading: Math.PI * 0.5,
                 autoDispatch: true,
             }),
+            new Robot({
+                id: 4,
+                name: "MT-01",
+                role: ROBOT_ROLES.MAINTENANCE,
+                x: depot.x,
+                y: depot.y - ts * 1.65,
+                heading: -Math.PI * 0.5,
+                autoDispatch: true,
+            }),
         ];
         state.selectedRobotId = null;
         state.hoveredRobotId = null;
+    }
+
+    function deployMaintenanceBot() {
+        const cost = { metal: 16 };
+        if (!inventory.spend(cost)) {
+            return false;
+        }
+        const id = robots.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+        const ts = terrain.worldTileSize;
+        const angle = (id * 1.35 + Math.PI * 0.5) % (Math.PI * 2);
+        const bot = new Robot({
+            id,
+            name: `MT-${String(robots.filter((r) => r.role === ROBOT_ROLES.MAINTENANCE).length + 1).padStart(2, "0")}`,
+            role: ROBOT_ROLES.MAINTENANCE,
+            x: depot.x + Math.cos(angle) * ts * 1.65,
+            y: depot.y + Math.sin(angle) * ts * 1.65,
+            heading: angle,
+            autoDispatch: true,
+        });
+        robots.push(bot);
+        particles.spawnUnloadBurst(bot.position.x, bot.position.y, "#2dd4bf", 10);
+        syncInventoryHud();
+        syncHudMeta();
+        return true;
     }
 
     function deployHauler() {
@@ -1151,6 +1184,9 @@
             case "spawn-hauler":
                 deployHauler();
                 break;
+            case "spawn-maint":
+                deployMaintenanceBot();
+                break;
             default:
                 break;
         }
@@ -1379,6 +1415,9 @@
             } else if (key === "6") {
                 event.preventDefault();
                 deployHauler();
+            } else if (key === "7") {
+                event.preventDefault();
+                deployMaintenanceBot();
             } else if (key === "escape" && state.selectedBuildType) {
                 event.preventDefault();
                 setBuildMode(null);
