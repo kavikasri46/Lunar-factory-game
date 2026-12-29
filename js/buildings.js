@@ -1101,8 +1101,10 @@
             ctx.fillRect(rightX, topY + barH - outH, barW, outH);
         }
 
-        function render(ctx, terrain, depot, powerGrid, zoom = 1) {
-            drawPowerLinks(ctx, depot, powerGrid, zoom);
+        function render(ctx, terrain, depot, powerGrid, zoom = 1, options = {}) {
+            if (options.showPowerLinks !== false) {
+                drawPowerLinks(ctx, depot, powerGrid, zoom);
+            }
 
             const sunlight = powerGrid ? powerGrid.sunlight : 1;
             const batteryRatio = powerGrid ? powerGrid.batteryRatio : 0.7;

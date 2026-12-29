@@ -92,7 +92,10 @@
         pwrBatFill: document.getElementById("pwr-bat-fill"),
         pwrBatPct: document.getElementById("pwr-bat-pct"),
         dayPhaseBadge: document.getElementById("day-phase-badge"),
+        cycleClock: document.getElementById("cycle-clock"),
         quotaBadge: document.getElementById("quota-badge"),
+        podPips: Array.from(document.querySelectorAll("#pod-pips .pod-pip")),
+        overlayBtns: Array.from(document.querySelectorAll("[data-overlay]")),
         brownoutBadge: document.getElementById("brownout-badge"),
         launchPodBtn: document.getElementById("launch-pod-btn"),
         buildToolbar: document.getElementById("build-toolbar"),
@@ -212,6 +215,11 @@
         resourcePriority: "AUTO",
         autoRepair: true,
         autoClean: true,
+    };
+    const overlays = {
+        power: true,
+        routes: false,
+        health: false,
     };
 
     /** @type {Array<Robot>} */
@@ -428,13 +436,26 @@
             ui.brownoutBadge.classList.toggle("hidden", !snap.isBrownout);
         }
         if (ui.dayPhaseBadge) {
-            const cyclePct = Math.round(snap.cycleProgress * 100);
-            ui.dayPhaseBadge.textContent = `SOL ${snap.dayCount} • ${snap.dayPhase} ${cyclePct}%`;
+            ui.dayPhaseBadge.textContent = `SOL ${snap.dayCount} • ${snap.dayPhase}`;
             ui.dayPhaseBadge.classList.toggle("is-dusk", snap.dayPhase === "DUSK" || snap.dayPhase === "DAWN");
             ui.dayPhaseBadge.classList.toggle("is-night", snap.dayPhase === "NIGHT");
         }
+        if (ui.cycleClock) {
+            const curSec = Math.floor(snap.cycleTime);
+            const totSec = Math.floor(snap.cycleDuration);
+            const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+            ui.cycleClock.textContent = `${fmt(curSec)}/${fmt(totSec)}`;
+        }
         if (ui.quotaBadge) {
-            ui.quotaBadge.textContent = `PODS ${massDriver.podsLaunched}/${massDriver.victoryQuota}`;
+            ui.quotaBadge.textContent =
+                massDriver.state === "CHARGING_LAUNCH"
+                    ? `PODS ${massDriver.podsLaunched}/${massDriver.victoryQuota} ⚡`
+                    : `PODS ${massDriver.podsLaunched}/${massDriver.victoryQuota}`;
+        }
+        if (ui.podPips) {
+            for (let i = 0; i < ui.podPips.length; i++) {
+                ui.podPips[i].classList.toggle("is-filled", i < massDriver.podsLaunched);
+            }
         }
         if (ui.launchPodBtn) {
             const showLaunch = massDriver.isBuilt && !massDriver.isVictory;
@@ -809,6 +830,92 @@
         renderCtx.restore();
     }
 
+    function renderTacticalOverlays(renderCtx) {
+        const zoom = camera.zoom;
+
+        // 1. ROUTES overlay: show all active robot A* paths across the map
+        if (overlays.routes) {
+            renderCtx.save();
+            renderCtx.lineWidth = Math.max(1.2, 1.8 / zoom);
+            renderCtx.setLineDash([5, 5]);
+            for (let i = 0; i < robots.length; i++) {
+                const r = robots[i];
+                if (!r.path || r.pathIndex >= r.path.length) {
+                    continue;
+                }
+                renderCtx.strokeStyle = `rgba(${r.roleConfig.rgb}, 0.78)`;
+                renderCtx.beginPath();
+                renderCtx.moveTo(r.position.x, r.position.y);
+                for (let p = r.pathIndex; p < r.path.length; p++) {
+                    renderCtx.lineTo(r.path[p].x, r.path[p].y);
+                }
+                renderCtx.stroke();
+
+                const end = r.path[r.path.length - 1];
+                renderCtx.fillStyle = r.roleConfig.color;
+                renderCtx.beginPath();
+                renderCtx.arc(end.x, end.y, 3.2, 0, Math.PI * 2);
+                renderCtx.fill();
+            }
+            renderCtx.setLineDash([]);
+            renderCtx.restore();
+        }
+
+        // 2. PWR overlay: compact live kW tags above buildings
+        if (overlays.power && buildings.list.length > 0) {
+            renderCtx.save();
+            renderCtx.font = "700 8.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+            renderCtx.textAlign = "center";
+            renderCtx.textBaseline = "top";
+            for (let i = 0; i < buildings.list.length; i++) {
+                const b = buildings.list[i];
+                const cfg = BUILDING_CONFIG[b.type];
+                let tag = "";
+                let color = "#cbd5e1";
+                if (cfg.solarOutput > 0) {
+                    const kw = cfg.solarOutput * powerGrid.sunlight * (b.efficiency !== undefined ? b.efficiency : 1);
+                    tag = powerGrid.isNight ? "OFF" : `+${kw.toFixed(0)}kW`;
+                    color = powerGrid.isNight ? "#94a3b8" : "#fde047";
+                } else if (cfg.batteryBonus > 0) {
+                    tag = `${Math.round(powerGrid.batteryRatio * 100)}%`;
+                    color = powerGrid.isBrownout ? "#f87171" : "#6ee7b7";
+                } else if (b.type === BUILDING_TYPES.MASS_DRIVER && massDriver.spikeActive) {
+                    tag = `-${cfg.demand + massDriver.launchSpikeKw}kW`;
+                    color = "#7dd3fc";
+                } else if (cfg.demand > 0) {
+                    tag = `-${cfg.demand}kW`;
+                    color = powerGrid.isBrownout ? "#f87171" : "#e2e8f0";
+                }
+                if (tag) {
+                    renderCtx.fillStyle = "rgba(3, 7, 16, 0.85)";
+                    renderCtx.fillRect(b.x - 19, b.y + 22, 38, 11);
+                    renderCtx.fillStyle = color;
+                    renderCtx.fillText(tag, b.x, b.y + 23.5);
+                }
+            }
+            renderCtx.restore();
+        }
+
+        // 3. BAT/HP overlay: crisp dual bars under every rover
+        if (overlays.health) {
+            renderCtx.save();
+            const barW = 26;
+            const barH = 3;
+            for (let i = 0; i < robots.length; i++) {
+                const r = robots[i];
+                const bx = r.position.x - barW * 0.5;
+                const by = r.position.y + r.radius + 5;
+                renderCtx.fillStyle = "rgba(3, 7, 16, 0.9)";
+                renderCtx.fillRect(bx - 1, by - 1, barW + 2, barH * 2 + 3);
+                renderCtx.fillStyle = r.batteryRatio <= 0.28 ? "#ef4444" : "#34d399";
+                renderCtx.fillRect(bx, by, barW * r.batteryRatio, barH);
+                renderCtx.fillStyle = r.healthRatio <= 0.4 ? "#ef4444" : "#38bdf8";
+                renderCtx.fillRect(bx, by + barH + 1, barW * r.healthRatio, barH);
+            }
+            renderCtx.restore();
+        }
+    }
+
     function drawWorld(renderCtx, options = {}) {
         const shake = hazards.getShakeOffset();
         renderCtx.save();
@@ -825,7 +932,9 @@
             brownout: powerGrid.isBrownout,
             hideLabel: Boolean(options.hideLabel),
         });
-        buildings.render(renderCtx, terrain, depot, powerGrid, camera.zoom);
+        buildings.render(renderCtx, terrain, depot, powerGrid, camera.zoom, {
+            showPowerLinks: overlays.power,
+        });
         resources.render(renderCtx, terrain, {
             zoom: camera.zoom,
             hideBars: Boolean(options.hideBars),
@@ -855,6 +964,7 @@
         particles.render(renderCtx, camera.zoom);
         massDriver.renderGlowAndPods(renderCtx, powerGrid, camera.zoom);
         hazards.renderTelegraphs(renderCtx, camera.zoom);
+        renderTacticalOverlays(renderCtx);
 
         // Placement ghost preview when building structures
         if (state.selectedBuildType && state.hoveredTile) {
@@ -1701,6 +1811,17 @@
             });
         });
 
+        ui.overlayBtns.forEach((button) => {
+            button.addEventListener("click", () => {
+                const key = button.getAttribute("data-overlay");
+                if (key && Object.prototype.hasOwnProperty.call(overlays, key)) {
+                    overlays[key] = !overlays[key];
+                    button.classList.toggle("is-active", overlays[key]);
+                }
+                button.blur();
+            });
+        });
+
         canvas.addEventListener("contextmenu", (event) => {
             event.preventDefault();
             if (state.selectedBuildType) {
@@ -1797,6 +1918,7 @@
         massDriver,
         fleetPanel,
         automationRules,
+        overlays,
         tireTracks,
         get robots() {
             return robots;

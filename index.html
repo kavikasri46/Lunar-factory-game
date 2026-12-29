@@ -32,59 +32,78 @@
         <!-- Minimal state-driven UI layer -->
         <div id="brownout-vignette" class="brownout-vignette hidden" aria-hidden="true"></div>
         <div id="hud-overlay" class="hud-overlay" aria-live="polite">
-            <!-- Top-left global inventory HUD shown during PLAYING -->
-            <aside id="inventory-hud" class="inventory-hud hidden" aria-label="Global inventory">
-                <div class="inventory-bar">
-                    <span class="inv-item" title="Regolith">
-                        <span class="inv-dot" style="background:#e2c799"></span>
-                        <span class="inv-label">REG</span>
-                        <span id="inv-regolith" class="inv-value">0</span>
-                    </span>
-                    <span class="inv-item" title="Ilmenite Ore">
-                        <span class="inv-dot" style="background:#f59e0b"></span>
-                        <span class="inv-label">ORE</span>
-                        <span id="inv-ore" class="inv-value">0</span>
-                    </span>
-                    <span class="inv-item" title="Water Ice">
-                        <span class="inv-dot" style="background:#38bdf8"></span>
-                        <span class="inv-label">ICE</span>
-                        <span id="inv-ice" class="inv-value">0</span>
-                    </span>
-                    <span class="inv-item" title="Refined Metal">
-                        <span class="inv-dot" style="background:#cbd5e1"></span>
-                        <span class="inv-label">MTL</span>
-                        <span id="inv-metal" class="inv-value">0</span>
-                    </span>
-                    <span class="inv-item" title="Rocket Fuel">
-                        <span class="inv-dot" style="background:#fb923c"></span>
-                        <span class="inv-label">FUEL</span>
-                        <span id="inv-fuel" class="inv-value">0</span>
-                    </span>
-                </div>
-                <div id="power-bar" class="power-bar" aria-label="Power grid status">
-                    <span class="power-metric" title="Solar Output">
-                        <span class="power-label">SOLAR</span>
-                        <span id="pwr-solar" class="power-val power-solar">+24.0</span>
-                    </span>
-                    <span class="power-metric" title="Total Demand">
-                        <span class="power-label">LOAD</span>
-                        <span id="pwr-demand" class="power-val power-demand">-12.0</span>
-                    </span>
-                    <span class="power-metric" title="Net Energy Flow (kW)">
-                        <span class="power-label">NET</span>
-                        <span id="pwr-net" class="power-val power-net-pos">+12.0kW</span>
-                    </span>
-                    <span class="power-bat-wrap" title="Grid Battery Storage">
-                        <span class="power-bat-track">
-                            <span id="pwr-bat-fill" class="power-bat-fill"></span>
+            <!-- Top-left high-contrast HUD shown during PLAYING -->
+            <aside id="inventory-hud" class="inventory-hud hidden" aria-label="Mission telemetry HUD">
+                <div class="top-hud-strip">
+                    <div class="inventory-bar">
+                        <span class="inv-item" title="Regolith">
+                            <span class="inv-dot" style="background:#e2c799"></span>
+                            <span class="inv-label">REG</span>
+                            <span id="inv-regolith" class="inv-value">0</span>
                         </span>
-                        <span id="pwr-bat-pct" class="power-val">72%</span>
-                    </span>
-                    <span id="day-phase-badge" class="day-phase-badge">SOL 1 • DAY</span>
-                    <span id="quota-badge" class="quota-badge">PODS 0/3</span>
-                    <span id="brownout-badge" class="brownout-badge hidden">BROWNOUT</span>
+                        <span class="inv-item" title="Ilmenite Ore">
+                            <span class="inv-dot" style="background:#f59e0b"></span>
+                            <span class="inv-label">ORE</span>
+                            <span id="inv-ore" class="inv-value">0</span>
+                        </span>
+                        <span class="inv-item" title="Water Ice">
+                            <span class="inv-dot" style="background:#38bdf8"></span>
+                            <span class="inv-label">ICE</span>
+                            <span id="inv-ice" class="inv-value">0</span>
+                        </span>
+                        <span class="inv-item" title="Refined Metal">
+                            <span class="inv-dot" style="background:#cbd5e1"></span>
+                            <span class="inv-label">MTL</span>
+                            <span id="inv-metal" class="inv-value">0</span>
+                        </span>
+                        <span class="inv-item" title="Rocket Fuel">
+                            <span class="inv-dot" style="background:#fb923c"></span>
+                            <span class="inv-label">FUEL</span>
+                            <span id="inv-fuel" class="inv-value">0</span>
+                        </span>
+                    </div>
+
+                    <div id="power-bar" class="power-bar" aria-label="Power grid status">
+                        <span class="power-metric" title="Solar Output">
+                            <span class="power-label">SOL</span>
+                            <span id="pwr-solar" class="power-val power-solar">+24.0</span>
+                        </span>
+                        <span class="power-metric" title="Total Demand">
+                            <span class="power-label">LOAD</span>
+                            <span id="pwr-demand" class="power-val power-demand">-12.0</span>
+                        </span>
+                        <span class="power-metric" title="Net Energy Flow (kW)">
+                            <span class="power-label">NET</span>
+                            <span id="pwr-net" class="power-val power-net-pos">+12.0kW</span>
+                        </span>
+                        <span class="power-bat-wrap" title="Grid Battery Storage">
+                            <span class="power-bat-track">
+                                <span id="pwr-bat-fill" class="power-bat-fill"></span>
+                            </span>
+                            <span id="pwr-bat-pct" class="power-val">72%</span>
+                        </span>
+                        <span id="day-phase-badge" class="day-phase-badge">SOL 1 • DAY</span>
+                        <span id="cycle-clock" class="cycle-clock">00:00/01:36</span>
+                        <span class="power-metric" title="Mass Driver Victory Quota">
+                            <span id="quota-badge" class="quota-badge">PODS 0/3</span>
+                            <span id="pod-pips" class="pod-pips">
+                                <span class="pod-pip"></span>
+                                <span class="pod-pip"></span>
+                                <span class="pod-pip"></span>
+                            </span>
+                        </span>
+                        <span id="brownout-badge" class="brownout-badge hidden">BROWNOUT</span>
+                    </div>
                 </div>
-                <div id="hud-meta" class="hud-meta">MISSION 00:00.0 | ZOOM 100% | WASD/MMB PAN</div>
+
+                <div class="hud-meta-row">
+                    <div class="overlay-toggles" aria-label="Map overlay toggles">
+                        <button type="button" class="ovl-btn is-active" data-overlay="power" title="Toggle Power Network Overlay">PWR</button>
+                        <button type="button" class="ovl-btn" data-overlay="routes" title="Toggle All Robot A* Routes">ROUTES</button>
+                        <button type="button" class="ovl-btn" data-overlay="health" title="Toggle All Unit Battery &amp; Health Bars">BAT/HP</button>
+                    </div>
+                    <div id="hud-meta" class="hud-meta">MISSION 00:00.0 | ZOOM 100%</div>
+                </div>
             </aside>
 
             <!-- Collapsible right-side Fleet Control & Automation Panel -->
@@ -213,9 +232,9 @@
 
             <!-- TITLE overlay -->
             <section id="panel-title" class="state-panel state-card" aria-label="Title screen">
-                <p class="eyebrow">Phase 22 // Fleet Control &amp; Automation</p>
+                <p class="eyebrow">Phase 23 // High-Contrast HUD &amp; Overlays</p>
                 <h1 class="panel-title">Lunar Factory</h1>
-                <p class="panel-subtitle">Use the [Tab] Fleet Panel to manufacture units, toggle resource priorities, and monitor health.</p>
+                <p class="panel-subtitle">Full telemetry HUD with toggleable PWR, ROUTES, and BAT/HP map overlays.</p>
                 <div class="panel-actions">
                     <button type="button" class="btn btn-primary" data-action="play">Start Mission</button>
                 </div>
